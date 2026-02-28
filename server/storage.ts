@@ -424,6 +424,10 @@ export class DatabaseStorage {
     await db.update(keywordRules).set({ hitCount: sql`${keywordRules.hitCount} + 1` }).where(eq(keywordRules.id, id));
   }
 
+  async resetRuleHitCount(id: number) {
+    await db.update(keywordRules).set({ hitCount: 0 }).where(eq(keywordRules.id, id));
+  }
+
   // --- TEMPLATES ---
   async getTemplates() {
     return db.select().from(templates).orderBy(desc(templates.createdAt));
@@ -452,6 +456,30 @@ export class DatabaseStorage {
 
   async incrementTemplateUsage(id: number) {
     await db.update(templates).set({ usageCount: sql`${templates.usageCount} + 1` }).where(eq(templates.id, id));
+  }
+
+  async resetTemplateUsage(id: number) {
+    await db.update(templates).set({ usageCount: 0 }).where(eq(templates.id, id));
+  }
+
+  async cloneTemplate(id: number) {
+    const original = await this.getTemplate(id);
+    if (!original) return null;
+    const { id: _, createdAt, updatedAt, usageCount, name, ...rest } = original as any;
+    const cloneName = `${name} (نسخة)`;
+    return this.createTemplate({ ...rest, name: cloneName, usageCount: 0 });
+  }
+
+  async bulkUpdateTemplates(ids: number[], updates: { isActive?: boolean; category?: string }) {
+    for (const id of ids) {
+      await db.update(templates).set({ ...updates, updatedAt: new Date() }).where(eq(templates.id, id));
+    }
+  }
+
+  async bulkDeleteTemplates(ids: number[]) {
+    for (const id of ids) {
+      await db.delete(templates).where(eq(templates.id, id));
+    }
   }
 
   // --- BLOCKED WORDS ---

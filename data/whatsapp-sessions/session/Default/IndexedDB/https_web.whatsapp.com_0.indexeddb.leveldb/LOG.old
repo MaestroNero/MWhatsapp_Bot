@@ -1,58 +1,58 @@
-2026/02/28-16:57:07.356 136d8a Reusing MANIFEST /home/nero/Downloads/qcdma work /Chat-Enhance/data/whatsapp-sessions/session/Default/IndexedDB/https_web.whatsapp.com_0.indexeddb.leveldb/MANIFEST-000001
-2026/02/28-16:57:07.357 136d8a Recovering log #2384
-2026/02/28-16:57:07.361 136d8a Reusing old log /home/nero/Downloads/qcdma work /Chat-Enhance/data/whatsapp-sessions/session/Default/IndexedDB/https_web.whatsapp.com_0.indexeddb.leveldb/002384.log 
-2026/02/28-16:57:09.756 136d8a Compacting 1@1 + 3@2 files
-2026/02/28-16:57:09.793 136d8a Generated table #2400@1: 41140 keys, 2197917 bytes
-2026/02/28-16:57:09.826 136d8a Generated table #2401@1: 23675 keys, 2161866 bytes
-2026/02/28-16:57:09.845 136d8a Generated table #2402@1: 5471 keys, 1281678 bytes
-2026/02/28-16:57:09.845 136d8a Compacted 1@1 + 3@2 files => 5641461 bytes
-2026/02/28-16:57:09.851 136d8a compacted to: files[ 0 0 14 0 0 0 0 ]
-2026/02/28-16:57:22.673 136d8a Level-0 table #2404: started
-2026/02/28-16:57:22.692 136d8a Level-0 table #2404: 1136300 bytes OK
-2026/02/28-16:57:22.699 136d8a Delete type=2 #2381
-2026/02/28-16:57:22.700 136d8a Delete type=2 #2387
-2026/02/28-16:57:22.700 136d8a Delete type=2 #2383
-2026/02/28-16:57:22.700 136d8a Delete type=0 #2384
-2026/02/28-16:57:22.700 136d8a Delete type=2 #2382
-2026/02/28-16:57:23.016 136d8a Compacting 1@0 + 0@1 files
-2026/02/28-16:57:23.032 136d8a Generated table #2405@0: 23639 keys, 562367 bytes
-2026/02/28-16:57:23.039 136d8a Generated table #2406@0: 1633 keys, 63072 bytes
-2026/02/28-16:57:23.039 136d8a Compacted 1@0 + 0@1 files => 625439 bytes
-2026/02/28-16:57:23.045 136d8a compacted to: files[ 0 2 14 0 0 0 0 ]
-2026/02/28-16:57:23.045 136d8a Delete type=2 #2404
-2026/02/28-16:57:23.511 136d8a Compacting 1@1 + 10@2 files
-2026/02/28-16:57:23.554 136d8a Generated table #2407@1: 67332 keys, 2213960 bytes
-2026/02/28-16:57:23.594 136d8a Generated table #2408@1: 95154 keys, 2248072 bytes
-2026/02/28-16:57:23.635 136d8a Generated table #2409@1: 100656 keys, 2252437 bytes
-2026/02/28-16:57:23.669 136d8a Generated table #2410@1: 39992 keys, 2264098 bytes
-2026/02/28-16:57:23.698 136d8a Generated table #2411@1: 23160 keys, 2173575 bytes
-2026/02/28-16:57:23.740 136d8a Generated table #2412@1: 71264 keys, 2234303 bytes
-2026/02/28-16:57:23.785 136d8a Generated table #2413@1: 58975 keys, 2228176 bytes
-2026/02/28-16:57:23.818 136d8a Generated table #2414@1: 34760 keys, 2194840 bytes
-2026/02/28-16:57:23.847 136d8a Generated table #2415@1: 14931 keys, 2199939 bytes
-2026/02/28-16:57:23.884 136d8a Generated table #2416@1: 30485 keys, 2198617 bytes
-2026/02/28-16:57:23.891 136d8a Generated table #2417@1: 2245 keys, 95062 bytes
-2026/02/28-16:57:23.891 136d8a Compacted 1@1 + 10@2 files => 22303079 bytes
-2026/02/28-16:57:23.899 136d8a compacted to: files[ 0 1 15 0 0 0 0 ]
-2026/02/28-16:57:23.899 136d8a Delete type=2 #2388
-2026/02/28-16:57:23.899 136d8a Delete type=2 #2391
-2026/02/28-16:57:23.899 136d8a Delete type=2 #2393
-2026/02/28-16:57:23.899 136d8a Delete type=2 #2389
-2026/02/28-16:57:23.899 136d8a Delete type=2 #2395
-2026/02/28-16:57:23.899 136d8a Delete type=2 #2392
-2026/02/28-16:57:23.899 136d8a Delete type=2 #2394
-2026/02/28-16:57:23.900 136d8a Delete type=2 #2397
-2026/02/28-16:57:23.900 136d8a Delete type=2 #2396
-2026/02/28-16:57:23.900 136d8a Delete type=2 #2405
-2026/02/28-16:57:23.900 136d8a Delete type=2 #2390
-2026/02/28-17:00:10.794 136d8a Compacting 1@1 + 4@2 files
-2026/02/28-17:00:10.842 136d8a Generated table #2418@1: 38961 keys, 2198829 bytes
-2026/02/28-17:00:10.878 136d8a Generated table #2419@1: 28885 keys, 2168219 bytes
-2026/02/28-17:00:10.898 136d8a Generated table #2420@1: 5760 keys, 1419863 bytes
-2026/02/28-17:00:10.898 136d8a Compacted 1@1 + 4@2 files => 5786911 bytes
-2026/02/28-17:00:10.905 136d8a compacted to: files[ 0 0 14 0 0 0 0 ]
-2026/02/28-17:00:10.905 136d8a Delete type=2 #2401
-2026/02/28-17:00:10.905 136d8a Delete type=2 #2400
-2026/02/28-17:00:10.905 136d8a Delete type=2 #2398
-2026/02/28-17:00:10.905 136d8a Delete type=2 #2402
-2026/02/28-17:00:10.905 136d8a Delete type=2 #2406
+2026/02/28-17:36:08.030 14b667 Reusing MANIFEST /home/nero/Downloads/qcdma work /Chat-Enhance/data/whatsapp-sessions/session/Default/IndexedDB/https_web.whatsapp.com_0.indexeddb.leveldb/MANIFEST-000001
+2026/02/28-17:36:08.031 14b667 Recovering log #2514
+2026/02/28-17:36:08.035 14b667 Reusing old log /home/nero/Downloads/qcdma work /Chat-Enhance/data/whatsapp-sessions/session/Default/IndexedDB/https_web.whatsapp.com_0.indexeddb.leveldb/002514.log 
+2026/02/28-17:36:13.779 14b667 Compacting 1@1 + 3@2 files
+2026/02/28-17:36:13.824 14b667 Generated table #2529@1: 38463 keys, 2203608 bytes
+2026/02/28-17:36:13.860 14b667 Generated table #2530@1: 28079 keys, 2166565 bytes
+2026/02/28-17:36:13.889 14b667 Generated table #2531@1: 18332 keys, 2154036 bytes
+2026/02/28-17:36:13.889 14b667 Compacted 1@1 + 3@2 files => 6524209 bytes
+2026/02/28-17:36:13.896 14b667 compacted to: files[ 0 0 14 0 0 0 0 ]
+2026/02/28-17:38:49.003 14b667 Level-0 table #2533: started
+2026/02/28-17:38:49.025 14b667 Level-0 table #2533: 1189776 bytes OK
+2026/02/28-17:38:49.033 14b667 Delete type=2 #2513
+2026/02/28-17:38:49.033 14b667 Delete type=2 #2517
+2026/02/28-17:38:49.033 14b667 Delete type=2 #2512
+2026/02/28-17:38:49.033 14b667 Delete type=0 #2514
+2026/02/28-17:38:49.033 14b667 Delete type=2 #2511
+2026/02/28-17:38:53.203 14b667 Compacting 1@0 + 0@1 files
+2026/02/28-17:38:53.224 14b667 Generated table #2534@0: 25217 keys, 505593 bytes
+2026/02/28-17:38:53.230 14b667 Generated table #2535@0: 995 keys, 69575 bytes
+2026/02/28-17:38:53.230 14b667 Compacted 1@0 + 0@1 files => 575168 bytes
+2026/02/28-17:38:53.236 14b667 compacted to: files[ 0 2 14 0 0 0 0 ]
+2026/02/28-17:38:53.236 14b667 Delete type=2 #2533
+2026/02/28-17:38:56.277 14b667 Compacting 1@1 + 10@2 files
+2026/02/28-17:38:56.321 14b667 Generated table #2536@1: 67733 keys, 2214139 bytes
+2026/02/28-17:38:56.361 14b667 Generated table #2537@1: 95135 keys, 2247505 bytes
+2026/02/28-17:38:56.402 14b667 Generated table #2538@1: 99904 keys, 2252911 bytes
+2026/02/28-17:38:56.439 14b667 Generated table #2539@1: 59099 keys, 2277702 bytes
+2026/02/28-17:38:56.467 14b667 Generated table #2540@1: 22159 keys, 2178393 bytes
+2026/02/28-17:38:56.507 14b667 Generated table #2541@1: 62590 keys, 2223413 bytes
+2026/02/28-17:38:56.548 14b667 Generated table #2542@1: 62860 keys, 2229397 bytes
+2026/02/28-17:38:56.588 14b667 Generated table #2543@1: 45393 keys, 2211814 bytes
+2026/02/28-17:38:56.617 14b667 Generated table #2544@1: 9665 keys, 2183300 bytes
+2026/02/28-17:38:56.662 14b667 Generated table #2545@1: 30597 keys, 2233293 bytes
+2026/02/28-17:38:56.668 14b667 Generated table #2546@1: 7 keys, 120981 bytes
+2026/02/28-17:38:56.668 14b667 Compacted 1@1 + 10@2 files => 22372848 bytes
+2026/02/28-17:38:56.678 14b667 compacted to: files[ 0 1 15 0 0 0 0 ]
+2026/02/28-17:38:56.679 14b667 Delete type=2 #2527
+2026/02/28-17:38:56.679 14b667 Delete type=2 #2523
+2026/02/28-17:38:56.679 14b667 Delete type=2 #2526
+2026/02/28-17:38:56.679 14b667 Delete type=2 #2534
+2026/02/28-17:38:56.679 14b667 Delete type=2 #2520
+2026/02/28-17:38:56.679 14b667 Delete type=2 #2521
+2026/02/28-17:38:56.679 14b667 Delete type=2 #2525
+2026/02/28-17:38:56.679 14b667 Delete type=2 #2522
+2026/02/28-17:38:56.679 14b667 Delete type=2 #2519
+2026/02/28-17:38:56.679 14b667 Delete type=2 #2518
+2026/02/28-17:38:56.679 14b667 Delete type=2 #2524
+2026/02/28-17:42:12.095 14b667 Compacting 1@1 + 3@2 files
+2026/02/28-17:42:12.133 14b667 Generated table #2547@1: 38465 keys, 2204178 bytes
+2026/02/28-17:42:12.163 14b667 Generated table #2548@1: 27933 keys, 2166433 bytes
+2026/02/28-17:42:12.192 14b667 Generated table #2549@1: 18303 keys, 2156793 bytes
+2026/02/28-17:42:12.197 14b667 Generated table #2550@1: 229 keys, 16053 bytes
+2026/02/28-17:42:12.197 14b667 Compacted 1@1 + 3@2 files => 6543457 bytes
+2026/02/28-17:42:12.203 14b667 compacted to: files[ 0 0 16 0 0 0 0 ]
+2026/02/28-17:42:12.204 14b667 Delete type=2 #2531
+2026/02/28-17:42:12.204 14b667 Delete type=2 #2530
+2026/02/28-17:42:12.204 14b667 Delete type=2 #2535
+2026/02/28-17:42:12.204 14b667 Delete type=2 #2529

@@ -119,6 +119,21 @@ export const keywordRules = mysqlTable("keyword_rules", {
   platform: varchar("platform", { length: 30 }),
   applyToGroups: boolean("apply_to_groups").notNull().default(true),
   applyToPrivate: boolean("apply_to_private").notNull().default(true),
+  // Cooldown: minimum seconds between triggering for same sender
+  cooldownSeconds: int("cooldown_seconds").notNull().default(0),
+  // Schedule: time-based activation (HH:MM format)
+  scheduleStart: varchar("schedule_start", { length: 5 }),
+  scheduleEnd: varchar("schedule_end", { length: 5 }),
+  scheduleDays: varchar("schedule_days", { length: 30 }),
+  // Reply delay in ms before sending response
+  replyDelay: int("reply_delay").notNull().default(0),
+  // Target specific contacts or groups (comma-separated phones/group IDs)
+  targetContacts: text("target_contacts"),
+  targetGroups: text("target_groups"),
+  // Random responses: multiple responses separated by ||| — picks one randomly
+  randomResponses: boolean("random_responses").notNull().default(false),
+  // Message type filter: text, image, video, audio, document, sticker (comma-separated)
+  messageTypeFilter: varchar("message_type_filter", { length: 100 }),
   hitCount: int("hit_count").notNull().default(0),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
@@ -135,6 +150,9 @@ export const templates = mysqlTable("templates", {
   content: text("content").notNull(),
   category: varchar("category", { length: 50 }).notNull().default("general"),
   variables: text("variables"),
+  tags: varchar("tags", { length: 255 }),
+  language: varchar("language", { length: 10 }).default("ar"),
+  shortcut: varchar("shortcut", { length: 50 }),
   isActive: boolean("is_active").notNull().default(true),
   usageCount: int("usage_count").notNull().default(0),
   createdAt: timestamp("created_at").defaultNow(),
@@ -261,14 +279,24 @@ export const telegramForwardLog = mysqlTable("telegram_forward_log", {
 // ========================
 export const scheduledMessages = mysqlTable("scheduled_messages", {
   id: int("id").autoincrement().primaryKey(),
+  jobId: varchar("job_id", { length: 60 }),
+  type: varchar("type", { length: 30 }).notNull().default("scheduled_message"),
+  label: varchar("label", { length: 150 }),
   recipientPhone: varchar("recipient_phone", { length: 30 }),
   recipientGroup: varchar("recipient_group", { length: 100 }),
   platform: varchar("platform", { length: 30 }).notNull().default("whatsapp"),
   content: text("content").notNull(),
+  priority: int("priority").notNull().default(0),
+  payload: text("payload"),
+  retries: int("retries").notNull().default(0),
+  maxRetries: int("max_retries").notNull().default(3),
   scheduledAt: timestamp("scheduled_at").notNull(),
   status: varchar("status", { length: 20 }).notNull().default("pending"),
   sentAt: timestamp("sent_at"),
+  completedAt: timestamp("completed_at"),
   error: text("error"),
+  recurringPattern: varchar("recurring_pattern", { length: 30 }),
+  recurringEnd: timestamp("recurring_end"),
   createdBy: int("created_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow(),
 });
@@ -357,14 +385,23 @@ export const updateKeywordRuleSchema = z.object({
   isActive: z.boolean().optional(),
   priority: z.number().int().min(0).max(1000).optional(),
   matchType: z.enum(["contains", "exact", "starts_with", "ends_with", "regex", "contains_number", "contains_link", "contains_phone", "contains_email"]).optional(),
-  matchValue: z.string().min(1).optional(),
+  matchValue: z.string().optional(),
   caseSensitive: z.boolean().optional(),
-  action: z.enum(["reply_text", "reply_template", "forward_ai", "ignore", "block", "escalate"]).optional(),
+  action: z.enum(["reply_text", "reply_template", "forward_ai", "ignore", "block", "escalate", "notify_admin"]).optional(),
   responseText: z.string().nullable().optional(),
   templateId: z.number().int().nullable().optional(),
   platform: z.string().max(30).nullable().optional(),
   applyToGroups: z.boolean().optional(),
   applyToPrivate: z.boolean().optional(),
+  cooldownSeconds: z.number().int().min(0).max(86400).optional(),
+  scheduleStart: z.string().max(5).nullable().optional(),
+  scheduleEnd: z.string().max(5).nullable().optional(),
+  scheduleDays: z.string().max(30).nullable().optional(),
+  replyDelay: z.number().int().min(0).max(30000).optional(),
+  targetContacts: z.string().nullable().optional(),
+  targetGroups: z.string().nullable().optional(),
+  randomResponses: z.boolean().optional(),
+  messageTypeFilter: z.string().max(100).nullable().optional(),
 }).strict();
 
 export const updateTemplateSchema = z.object({
@@ -372,6 +409,9 @@ export const updateTemplateSchema = z.object({
   content: z.string().min(1).optional(),
   category: z.string().max(50).optional(),
   variables: z.string().nullable().optional(),
+  tags: z.string().max(255).nullable().optional(),
+  language: z.string().max(10).optional(),
+  shortcut: z.string().max(50).nullable().optional(),
   isActive: z.boolean().optional(),
 }).strict();
 
@@ -457,6 +497,10 @@ export const scheduleMessageSchema = z.object({
   content: z.string().min(1).max(10000),
   scheduledAt: z.string().min(1, "وقت الإرسال مطلوب"),
   priority: z.preprocess((v) => (typeof v === "string" ? Number(v) : v), z.number().int().min(0).max(10).optional().default(0)),
+  label: z.string().max(150).optional(),
+  recurringPattern: z.enum(["none", "daily", "weekly", "monthly"]).optional(),
+  recurringEnd: z.string().optional(),
+  templateId: z.number().int().optional(),
 }).strict();
 
 export const scheduleBroadcastSchema = z.object({
@@ -466,6 +510,18 @@ export const scheduleBroadcastSchema = z.object({
   scheduledAt: z.string().min(1, "وقت الإرسال مطلوب"),
   priority: z.preprocess((v) => (typeof v === "string" ? Number(v) : v), z.number().int().min(0).max(10).optional().default(0)),
   delayBetweenMessages: z.number().int().min(500).max(60000).optional().default(3000),
+  label: z.string().max(150).optional(),
+  recurringPattern: z.enum(["none", "daily", "weekly", "monthly"]).optional(),
+  recurringEnd: z.string().optional(),
+}).strict();
+
+export const editJobSchema = z.object({
+  content: z.string().min(1).max(10000).optional(),
+  scheduledAt: z.string().optional(),
+  priority: z.preprocess((v) => (typeof v === "string" ? Number(v) : v), z.number().int().min(0).max(10).optional()),
+  label: z.string().max(150).optional(),
+  recurringPattern: z.enum(["none", "daily", "weekly", "monthly"]).optional(),
+  recurringEnd: z.string().optional(),
 }).strict();
 
 // ========================

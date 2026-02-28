@@ -11,7 +11,7 @@ import {
   updateGroupSchema, updateKeywordRuleSchema, updateTemplateSchema,
   updateBlockedWordSchema, updateAiConfigSchema, updateAntiSpamSchema,
   updateAutoReplySchema, updateTelegramConfigSchema, updateBotSettingsSchema,
-  testRuleSchema, scheduleMessageSchema, scheduleBroadcastSchema,
+  testRuleSchema, scheduleMessageSchema, scheduleBroadcastSchema, editJobSchema,
 } from "@shared/schema";
 import OpenAI from "openai";
 import { processKeywordRules, checkBlockedWords, testMessage } from "./keyword-engine";
@@ -348,7 +348,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       }
 
       // 5. Process keyword rules
-      const keywordResult = await processKeywordRules(input.message.content, isGroup, input.sender.platform);
+      const keywordResult = await processKeywordRules(input.message.content, isGroup, input.sender.platform, senderPhone, input.message.type, input.group?.id);
 
       if (keywordResult.matched) {
         if (keywordResult.action === "ignore") {
@@ -388,6 +388,17 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         }
 
         if (keywordResult.response && keywordResult.action !== "forward_ai") {
+          // Replace template variables before saving/sending
+          let finalResponse = keywordResult.response;
+          const contactName = input.sender.name || senderPhone;
+          finalResponse = finalResponse
+            .replace(/\{\{name\}\}/gi, contactName)
+            .replace(/\{\{phone\}\}/gi, senderPhone)
+            .replace(/\{\{platform\}\}/gi, input.sender.platform || "unknown")
+            .replace(/\{\{group\}\}/gi, input.group?.name || "")
+            .replace(/\{\{date\}\}/gi, new Date().toLocaleDateString("ar-SA"))
+            .replace(/\{\{time\}\}/gi, new Date().toLocaleTimeString("ar-SA"));
+
           // Template or text reply
           const msg = await storage.createMessage({
             messageId: input.message.id,
@@ -397,7 +408,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             senderPlatform: input.sender.platform,
             content: input.message.content,
             status: "success",
-            aiResponse: keywordResult.response,
+            aiResponse: finalResponse,
             isGroup,
             groupName: input.group?.name,
             responseMethod: keywordResult.action === "reply_template" ? "template" : "keyword",
@@ -412,7 +423,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             content: input.message.content,
             platform: input.sender.platform,
             isGroup,
-            aiResponse: keywordResult.response,
+            aiResponse: finalResponse,
             status: "success",
             responseMethod: keywordResult.action === "reply_template" ? "template" : "keyword",
             createdAt: new Date().toISOString(),
@@ -421,7 +432,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
           return res.status(200).json({
             status: "success",
-            data: { message_id: msg.messageId, response: { content: keywordResult.response } },
+            data: { message_id: msg.messageId, response: { content: finalResponse } },
           });
         }
       }
@@ -668,6 +679,54 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json({ message: "تم حذف القاعدة" });
   });
 
+  // Reset hit count for a rule
+  app.post("/api/rules/:id/reset-hits", authMiddleware("admin"), async (req, res) => {
+    await storage.resetRuleHitCount(Number(req.params.id));
+    emitDataChanged("rules", "updated");
+    res.json({ message: "تم إعادة تعيين العداد" });
+  });
+
+  // Clone a rule
+  app.post("/api/rules/:id/clone", authMiddleware("admin"), async (req, res) => {
+    try {
+      const original = await storage.getKeywordRule(Number(req.params.id));
+      if (!original) return res.status(404).json({ message: "القاعدة غير موجودة" });
+      const { id, createdAt, updatedAt, hitCount, ...cloneData } = original as any;
+      cloneData.name = `${original.name} (نسخة)`;
+      const cloned = await storage.createKeywordRule(cloneData);
+      emitDataChanged("rules", "created");
+      res.json(cloned);
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في نسخ القاعدة" });
+    }
+  });
+
+  // Export all rules as JSON
+  app.get("/api/rules/export/all", authMiddleware("admin"), async (_req, res) => {
+    const allRules = await storage.getKeywordRules();
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Content-Disposition", "attachment; filename=rules-export.json");
+    res.json(allRules);
+  });
+
+  // Import rules from JSON
+  app.post("/api/rules/import", authMiddleware("admin"), async (req, res) => {
+    try {
+      const rules = req.body;
+      if (!Array.isArray(rules)) return res.status(400).json({ message: "البيانات يجب أن تكون مصفوفة" });
+      let imported = 0;
+      for (const rule of rules) {
+        const { id, createdAt, updatedAt, hitCount, ...ruleData } = rule;
+        await storage.createKeywordRule(ruleData);
+        imported++;
+      }
+      emitDataChanged("rules", "created");
+      res.json({ message: `تم استيراد ${imported} قاعدة`, count: imported });
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في استيراد القواعد" });
+    }
+  });
+
   app.post(api.rules.test.path, authMiddleware(), async (req, res) => {
     try {
       const { content, isGroup, platform } = testRuleSchema.parse(req.body);
@@ -722,6 +781,73 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     await storage.deleteTemplate(Number(req.params.id));
     emitDataChanged("templates", "deleted");
     res.json({ message: "تم حذف القالب" });
+  });
+
+  // Clone template
+  app.post("/api/templates/:id/clone", authMiddleware("admin"), async (req, res) => {
+    try {
+      const cloned = await storage.cloneTemplate(Number(req.params.id));
+      if (!cloned) return res.status(404).json({ message: "القالب غير موجود" });
+      emitDataChanged("templates", "created");
+      res.json(cloned);
+    } catch (err: any) {
+      if (err?.code === "ER_DUP_ENTRY") return res.status(400).json({ message: "اسم القالب المنسوخ موجود مسبقاً" });
+      res.status(500).json({ message: "خطأ في نسخ القالب" });
+    }
+  });
+
+  // Reset usage count
+  app.post("/api/templates/:id/reset-usage", authMiddleware("admin"), async (req, res) => {
+    await storage.resetTemplateUsage(Number(req.params.id));
+    emitDataChanged("templates", "updated");
+    res.json({ message: "تم إعادة تعيين عداد الاستخدام" });
+  });
+
+  // Export templates as JSON
+  app.get("/api/templates/export", authMiddleware("admin"), async (_req, res) => {
+    const all = await storage.getTemplates();
+    const exportData = all.map(({ id, usageCount, createdAt, updatedAt, ...rest }: any) => rest);
+    res.setHeader("Content-Disposition", "attachment; filename=templates-export.json");
+    res.json(exportData);
+  });
+
+  // Import templates from JSON
+  app.post("/api/templates/import", authMiddleware("admin"), async (req, res) => {
+    try {
+      const items = req.body;
+      if (!Array.isArray(items)) return res.status(400).json({ message: "يجب إرسال مصفوفة من القوالب" });
+      let imported = 0, skipped = 0;
+      for (const item of items) {
+        try {
+          const data = insertTemplateSchema.parse(item);
+          await storage.createTemplate(data);
+          imported++;
+        } catch { skipped++; }
+      }
+      emitDataChanged("templates", "created");
+      res.json({ message: `تم استيراد ${imported} قالب، تم تخطي ${skipped}` });
+    } catch {
+      res.status(500).json({ message: "خطأ في استيراد القوالب" });
+    }
+  });
+
+  // Bulk operations
+  app.post("/api/templates/bulk", authMiddleware("admin"), async (req, res) => {
+    try {
+      const { action, ids, data } = req.body;
+      if (!Array.isArray(ids) || ids.length === 0) return res.status(400).json({ message: "يجب تحديد قوالب" });
+      if (action === "delete") {
+        await storage.bulkDeleteTemplates(ids);
+      } else if (action === "update") {
+        await storage.bulkUpdateTemplates(ids, data || {});
+      } else {
+        return res.status(400).json({ message: "إجراء غير صالح" });
+      }
+      emitDataChanged("templates", action === "delete" ? "deleted" : "updated");
+      res.json({ message: `تم تنفيذ العملية على ${ids.length} قالب` });
+    } catch {
+      res.status(500).json({ message: "خطأ في العملية الجماعية" });
+    }
   });
 
   // ======================
@@ -981,7 +1107,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // Get queue stats
   app.get("/api/queue/stats", authMiddleware(), async (req, res) => {
     try {
-      const stats = messageQueue.getStats();
+      const stats = await messageQueue.getStats();
       res.json(stats);
     } catch (error: any) {
       res.status(500).json({ message: error.message });
@@ -998,6 +1124,18 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
+  // Get job history (completed/failed/cancelled)
+  app.get("/api/queue/history", authMiddleware(), async (req, res) => {
+    try {
+      const limit = parseInt(req.query.limit as string) || 100;
+      const statusFilter = req.query.status as string | undefined;
+      const history = await messageQueue.getHistory(limit, statusFilter);
+      res.json(history);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
   // Schedule a single message
   app.post("/api/queue/schedule-message", authMiddleware(), async (req, res) => {
     try {
@@ -1007,12 +1145,15 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         return res.status(400).json({ message: "contactId, phone, or groupId is required" });
       }
       
-      const jobId = messageQueue.addJob({
+      const jobId = await messageQueue.addJob({
         type: "scheduled_message",
         payload: { contactId: data.contactId, phone: data.phone, groupId: data.groupId, content: data.content },
         scheduledAt: new Date(data.scheduledAt),
         priority: data.priority,
         maxRetries: 3,
+        label: data.label,
+        recurringPattern: data.recurringPattern || undefined,
+        recurringEnd: data.recurringEnd ? new Date(data.recurringEnd) : undefined,
       });
       
       res.json({ success: true, jobId });
@@ -1031,7 +1172,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         return res.status(400).json({ message: "contactIds or groupIds are required" });
       }
       
-      const jobId = messageQueue.addJob({
+      const jobId = await messageQueue.addJob({
         type: "broadcast",
         payload: { 
           contactIds: data.contactIds, 
@@ -1042,9 +1183,36 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         scheduledAt: new Date(data.scheduledAt),
         priority: data.priority,
         maxRetries: 2,
+        label: data.label,
+        recurringPattern: data.recurringPattern || undefined,
+        recurringEnd: data.recurringEnd ? new Date(data.recurringEnd) : undefined,
       });
       
       res.json({ success: true, jobId });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: error.errors[0].message });
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Edit a pending job
+  app.patch("/api/queue/jobs/:jobId", authMiddleware(), async (req, res) => {
+    try {
+      const jobId = Array.isArray(req.params.jobId) ? req.params.jobId[0] : req.params.jobId;
+      const data = editJobSchema.parse(req.body);
+      
+      const updates: any = {};
+      if (data.content !== undefined) updates.content = data.content;
+      if (data.scheduledAt) updates.scheduledAt = new Date(data.scheduledAt);
+      if (data.priority !== undefined) updates.priority = data.priority;
+      if (data.label !== undefined) updates.label = data.label;
+      if (data.recurringPattern !== undefined) updates.recurringPattern = data.recurringPattern;
+      if (data.recurringEnd) updates.recurringEnd = new Date(data.recurringEnd);
+      
+      const success = await messageQueue.editJob(jobId, updates);
+      if (!success) return res.status(404).json({ message: "Job not found or not editable" });
+      
+      res.json({ success: true });
     } catch (error: any) {
       if (error instanceof z.ZodError) return res.status(400).json({ message: error.errors[0].message });
       res.status(500).json({ message: error.message });
@@ -1055,7 +1223,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.delete("/api/queue/jobs/:jobId", authMiddleware(), async (req, res) => {
     try {
       const jobId = Array.isArray(req.params.jobId) ? req.params.jobId[0] : req.params.jobId;
-      const success = messageQueue.cancelJob(jobId);
+      const success = await messageQueue.cancelJob(jobId);
       
       if (!success) {
         return res.status(404).json({ message: "Job not found" });
@@ -1065,6 +1233,46 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     } catch (error: any) {
       res.status(500).json({ message: error.message });
     }
+  });
+
+  // Bulk cancel jobs
+  app.post("/api/queue/bulk-cancel", authMiddleware(), async (req, res) => {
+    try {
+      const { jobIds } = req.body;
+      if (!Array.isArray(jobIds) || jobIds.length === 0) {
+        return res.status(400).json({ message: "jobIds array is required" });
+      }
+      const cancelled = await messageQueue.bulkCancelJobs(jobIds);
+      res.json({ success: true, cancelled });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Retry a failed job
+  app.post("/api/queue/retry/:dbId", authMiddleware(), async (req, res) => {
+    try {
+      const dbId = parseInt(req.params.dbId as string);
+      if (isNaN(dbId)) return res.status(400).json({ message: "Invalid job ID" });
+      
+      const success = await messageQueue.retryJob(dbId);
+      if (!success) return res.status(404).json({ message: "Job not found or not in failed state" });
+      
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Pause/Resume queue
+  app.post("/api/queue/pause", authMiddleware(), async (req, res) => {
+    messageQueue.pauseQueue();
+    res.json({ success: true, paused: true });
+  });
+
+  app.post("/api/queue/resume", authMiddleware(), async (req, res) => {
+    messageQueue.resumeQueue();
+    res.json({ success: true, paused: false });
   });
 
   // ======================
@@ -1182,12 +1390,42 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         let response: string | null = null;
         let responseMethod = shouldRespond ? "keyword" : skipReason;
         
-        const keywordResult = shouldRespond ? await processKeywordRules(msg.body, msg.isGroup, "whatsapp") : { matched: false };
+        const keywordResult = shouldRespond ? await processKeywordRules(msg.body, msg.isGroup, "whatsapp", senderPhone, msg.mediaType || "text", msg.groupId) : { matched: false };
         
         if (keywordResult.matched) {
           console.log(`[WhatsApp] ✓ Rule: ${keywordResult.rule?.name}`);
           if (keywordResult.action === "ignore" || keywordResult.action === "block") {
             responseMethod = keywordResult.action;
+          } else if (keywordResult.action === "notify_admin") {
+            // Send to Telegram admin + optionally reply
+            try {
+              await telegramBot.forwardMessage({
+                messageId: msg.id,
+                senderPhone,
+                senderName: msg.senderName || "Unknown",
+                messageContent: `⚠️ [تصعيد تلقائي - قاعدة: ${keywordResult.rule?.name}]\n\n${msg.body}`,
+                isGroup: msg.isGroup,
+                groupName: msg.groupName,
+              });
+            } catch (e) { console.error("[WhatsApp] Notify admin error:", (e as Error).message); }
+            if (keywordResult.response) {
+              response = keywordResult.response;
+              responseMethod = "notify_admin";
+            }
+          } else if (keywordResult.action === "escalate") {
+            // Escalate: reply + notify admin
+            response = keywordResult.response || null;
+            responseMethod = "escalate";
+            try {
+              await telegramBot.forwardMessage({
+                messageId: msg.id,
+                senderPhone,
+                senderName: msg.senderName || "Unknown",
+                messageContent: `🔴 [تصعيد - قاعدة: ${keywordResult.rule?.name}]\n\n${msg.body}`,
+                isGroup: msg.isGroup,
+                groupName: msg.groupName,
+              });
+            } catch (e) { /* silent */ }
           } else if (keywordResult.response) {
             response = keywordResult.response;
           } else if (keywordResult.action === "forward_ai") {
@@ -1276,9 +1514,11 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             .replace(/\{\{time\}\}/gi, new Date().toLocaleTimeString("ar-SA"));
         }
 
-        // Add typing delay if enabled
-        if (response && botSettings.replyDelay > 0) {
-          await new Promise(resolve => setTimeout(resolve, botSettings.replyDelay));
+        // Add typing delay: use rule-specific delay if available, else global bot delay
+        const ruleDelay = keywordResult.matched && (keywordResult as any).replyDelay ? (keywordResult as any).replyDelay : 0;
+        const effectiveDelay = ruleDelay > 0 ? ruleDelay : botSettings.replyDelay;
+        if (response && effectiveDelay > 0) {
+          await new Promise(resolve => setTimeout(resolve, effectiveDelay));
         }
         
         return response;

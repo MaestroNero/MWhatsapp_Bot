@@ -1,16 +1,18 @@
 /**
- * Simple Message Queue System
- * In-memory queue with database persistence for scheduled messages
+ * Message Queue System with Database Persistence
+ * Persists all jobs to scheduled_messages table. Loads pending jobs on startup.
+ * Supports: recurring, pause/resume, edit, retry, history, bulk cancel
  */
 
 import { EventEmitter } from "events";
 import { db } from "./db";
-import { messages, contacts } from "../shared/schema";
-import { eq, lte, and } from "drizzle-orm";
+import { messages, contacts, scheduledMessages } from "../shared/schema";
+import { eq, or, desc, sql } from "drizzle-orm";
 import { whatsappService } from "./integrations/whatsapp";
 
-interface QueuedJob {
-  id: string;
+export interface QueuedJob {
+  id: string;          // job_id string key
+  dbId?: number;       // auto-increment id from DB
   type: "send_message" | "broadcast" | "scheduled_reply" | "reminder" | "scheduled_message";
   payload: any;
   scheduledAt: Date;
@@ -18,39 +20,34 @@ interface QueuedJob {
   retries: number;
   maxRetries: number;
   createdAt: Date;
-  status?: "pending" | "processing" | "completed" | "failed";
+  status: "pending" | "processing" | "completed" | "failed" | "cancelled" | "paused";
   lastError?: string;
+  label?: string;
+  recurringPattern?: string | null;
+  recurringEnd?: Date | null;
 }
 
 class MessageQueue extends EventEmitter {
   private queue: Map<string, QueuedJob> = new Map();
   private processing = false;
+  private paused = false;
   private checkInterval: NodeJS.Timeout | null = null;
-  private readonly CHECK_INTERVAL_MS = 5000; // Check every 5 seconds
+  private readonly CHECK_INTERVAL_MS = 5000;
 
   constructor() {
     super();
-    this.loadPendingJobs();
   }
 
-  /**
-   * Start the queue processor
-   */
-  start() {
+  /** Start the queue processor */
+  async start() {
     if (this.checkInterval) return;
-
+    await this.loadPendingJobs();
     console.log("📬 Message Queue started");
-    this.checkInterval = setInterval(() => {
-      this.processQueue();
-    }, this.CHECK_INTERVAL_MS);
-
-    // Process immediately on start
+    this.checkInterval = setInterval(() => { this.processQueue(); }, this.CHECK_INTERVAL_MS);
     this.processQueue();
   }
 
-  /**
-   * Stop the queue processor
-   */
+  /** Stop the queue processor */
   stop() {
     if (this.checkInterval) {
       clearInterval(this.checkInterval);
@@ -59,182 +56,282 @@ class MessageQueue extends EventEmitter {
     }
   }
 
-  /**
-   * Add a job to the queue
-   */
-  addJob(job: Omit<QueuedJob, "id" | "createdAt" | "retries" | "status" | "lastError"> & { maxRetries?: number }): string {
+  /** Pause processing */
+  pauseQueue() { this.paused = true; console.log("⏸️ Queue paused"); }
+  /** Resume processing */
+  resumeQueue() { this.paused = false; console.log("▶️ Queue resumed"); this.processQueue(); }
+  isPaused() { return this.paused; }
+
+  /** Add a job — persists to DB and keeps in memory */
+  async addJob(job: Omit<QueuedJob, "id" | "dbId" | "createdAt" | "retries" | "status" | "lastError"> & {
+    maxRetries?: number; label?: string; recurringPattern?: string; recurringEnd?: Date;
+  }): Promise<string> {
     const id = `job_${Date.now()}_${Math.random().toString(36).substring(7)}`;
-    const fullJob: QueuedJob = {
-      ...job,
-      id,
-      createdAt: new Date(),
+    const now = new Date();
+
+    const dbRecord = await db.insert(scheduledMessages).values({
+      jobId: id,
+      type: job.type,
+      label: job.label || null,
+      recipientPhone: job.payload.phone || null,
+      recipientGroup: job.payload.groupId?.toString() || null,
+      platform: job.payload.channel || "whatsapp",
+      content: job.payload.content || "",
+      priority: job.priority || 0,
+      payload: JSON.stringify(job.payload),
       retries: 0,
       maxRetries: job.maxRetries || 3,
+      scheduledAt: job.scheduledAt,
       status: "pending",
+      recurringPattern: job.recurringPattern || null,
+      recurringEnd: job.recurringEnd || null,
+      createdAt: now,
+    });
+    const insertId = (dbRecord as any)[0]?.insertId;
+
+    const fullJob: QueuedJob = {
+      ...job, id, dbId: insertId, createdAt: now, retries: 0,
+      maxRetries: job.maxRetries || 3, status: "pending",
+      label: job.label, recurringPattern: job.recurringPattern || null,
+      recurringEnd: job.recurringEnd || null,
     };
 
     this.queue.set(id, fullJob);
-    console.log(`📥 Job ${id} added to queue, scheduled for ${job.scheduledAt}`);
-    
+    console.log(`📥 Job ${id} added (DB #${insertId}), scheduled for ${job.scheduledAt}`);
     this.emit("job:added", fullJob);
     return id;
   }
 
-  /**
-   * Schedule a message to be sent later
-   */
-  scheduleMessage(
-    contactId: number,
-    content: string,
-    scheduledAt: Date,
-    channel: string = "whatsapp",
-    priority: number = 0
-  ): string {
-    return this.addJob({
-      type: "send_message",
-      payload: { contactId, content, channel },
-      scheduledAt,
-      priority,
-      maxRetries: 3,
-    });
-  }
+  /** Edit a pending job */
+  async editJob(jobId: string, updates: {
+    content?: string; scheduledAt?: Date; priority?: number;
+    label?: string; recurringPattern?: string; recurringEnd?: Date;
+  }): Promise<boolean> {
+    const job = this.queue.get(jobId);
+    if (!job || job.status !== "pending") return false;
 
-  /**
-   * Schedule a broadcast to a group
-   */
-  scheduleBroadcast(
-    groupId: number,
-    content: string,
-    scheduledAt: Date,
-    priority: number = 0
-  ): string {
-    return this.addJob({
-      type: "broadcast",
-      payload: { groupId, content },
-      scheduledAt,
-      priority,
-      maxRetries: 3,
-    });
-  }
+    if (updates.content !== undefined) job.payload.content = updates.content;
+    if (updates.scheduledAt) job.scheduledAt = updates.scheduledAt;
+    if (updates.priority !== undefined) job.priority = updates.priority;
+    if (updates.label !== undefined) job.label = updates.label;
+    if (updates.recurringPattern !== undefined) job.recurringPattern = updates.recurringPattern;
+    if (updates.recurringEnd !== undefined) job.recurringEnd = updates.recurringEnd;
 
-  /**
-   * Schedule a reminder
-   */
-  scheduleReminder(
-    contactId: number,
-    message: string,
-    scheduledAt: Date
-  ): string {
-    return this.addJob({
-      type: "reminder",
-      payload: { contactId, message },
-      scheduledAt,
-      priority: 1,
-      maxRetries: 2,
-    });
-  }
-
-  /**
-   * Cancel a scheduled job
-   */
-  cancelJob(jobId: string): boolean {
-    if (this.queue.has(jobId)) {
-      this.queue.delete(jobId);
-      console.log(`🚫 Job ${jobId} cancelled`);
-      this.emit("job:cancelled", jobId);
-      return true;
+    if (job.dbId) {
+      const dbUp: any = {};
+      if (updates.content !== undefined) { dbUp.content = updates.content; dbUp.payload = JSON.stringify(job.payload); }
+      if (updates.scheduledAt) dbUp.scheduledAt = updates.scheduledAt;
+      if (updates.priority !== undefined) dbUp.priority = updates.priority;
+      if (updates.label !== undefined) dbUp.label = updates.label;
+      if (updates.recurringPattern !== undefined) dbUp.recurringPattern = updates.recurringPattern;
+      if (updates.recurringEnd !== undefined) dbUp.recurringEnd = updates.recurringEnd;
+      await db.update(scheduledMessages).set(dbUp).where(eq(scheduledMessages.id, job.dbId));
     }
-    return false;
+    this.emit("job:updated", job);
+    return true;
   }
 
-  /**
-   * Get all pending jobs
-   */
+  /** Cancel a scheduled job */
+  async cancelJob(jobId: string): Promise<boolean> {
+    const job = this.queue.get(jobId);
+    if (!job) return false;
+    if (job.dbId) {
+      await db.update(scheduledMessages).set({ status: "cancelled", completedAt: new Date() }).where(eq(scheduledMessages.id, job.dbId));
+    }
+    this.queue.delete(jobId);
+    console.log(`🚫 Job ${jobId} cancelled`);
+    this.emit("job:cancelled", jobId);
+    return true;
+  }
+
+  /** Bulk cancel jobs */
+  async bulkCancelJobs(jobIds: string[]): Promise<number> {
+    let cancelled = 0;
+    for (const jid of jobIds) { if (await this.cancelJob(jid)) cancelled++; }
+    return cancelled;
+  }
+
+  /** Retry a failed job from DB */
+  async retryJob(dbId: number): Promise<boolean> {
+    const [row] = await db.select().from(scheduledMessages).where(eq(scheduledMessages.id, dbId));
+    if (!row || row.status !== "failed") return false;
+
+    const newJobId = `job_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+    await db.update(scheduledMessages).set({
+      jobId: newJobId, status: "pending", retries: 0,
+      error: null, completedAt: null,
+      scheduledAt: new Date(Date.now() + 10000),
+    }).where(eq(scheduledMessages.id, dbId));
+
+    const payload = row.payload ? JSON.parse(row.payload as string) : { content: row.content };
+    const retryJob: QueuedJob = {
+      id: newJobId, dbId: row.id,
+      type: (row.type as any) || "scheduled_message",
+      payload, scheduledAt: new Date(Date.now() + 10000),
+      priority: row.priority || 0, retries: 0,
+      maxRetries: row.maxRetries || 3,
+      createdAt: row.createdAt || new Date(), status: "pending",
+      label: row.label || undefined,
+      recurringPattern: row.recurringPattern,
+      recurringEnd: row.recurringEnd,
+    };
+    this.queue.set(newJobId, retryJob);
+    console.log(`🔄 Job DB#${dbId} re-queued as ${newJobId}`);
+    return true;
+  }
+
+  /** Get all pending jobs (in-memory) */
   getPendingJobs(): QueuedJob[] {
     return Array.from(this.queue.values()).sort((a, b) => {
-      // Sort by priority (higher first), then by scheduled time
       if (a.priority !== b.priority) return b.priority - a.priority;
       return a.scheduledAt.getTime() - b.scheduledAt.getTime();
     });
   }
 
-  /**
-   * Get job by ID
-   */
-  getJob(jobId: string): QueuedJob | undefined {
-    return this.queue.get(jobId);
+  /** Get job by ID */
+  getJob(jobId: string): QueuedJob | undefined { return this.queue.get(jobId); }
+
+  /** Get history (completed/failed/cancelled from DB) */
+  async getHistory(limit = 100, statusFilter?: string): Promise<any[]> {
+    if (statusFilter && ["completed", "failed", "cancelled"].includes(statusFilter)) {
+      return db.select().from(scheduledMessages)
+        .where(eq(scheduledMessages.status, statusFilter))
+        .orderBy(desc(scheduledMessages.completedAt)).limit(limit);
+    }
+    return db.select().from(scheduledMessages)
+      .where(or(
+        eq(scheduledMessages.status, "completed"),
+        eq(scheduledMessages.status, "failed"),
+        eq(scheduledMessages.status, "cancelled"),
+      ))
+      .orderBy(desc(scheduledMessages.completedAt)).limit(limit);
   }
 
-  /**
-   * Get queue statistics
-   */
-  getStats() {
+  /** Get queue statistics (includes DB history counts) */
+  async getStats() {
     const jobs = Array.from(this.queue.values());
     const now = new Date();
+    const [historyStats] = await db.select({
+      completed: sql<number>`SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END)`,
+      failed: sql<number>`SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END)`,
+      cancelled: sql<number>`SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END)`,
+    }).from(scheduledMessages);
 
     return {
       total: jobs.length,
       pending: jobs.filter((j) => j.scheduledAt > now).length,
       ready: jobs.filter((j) => j.scheduledAt <= now).length,
+      paused: this.paused,
       byType: {
         send_message: jobs.filter((j) => j.type === "send_message").length,
         broadcast: jobs.filter((j) => j.type === "broadcast").length,
         reminder: jobs.filter((j) => j.type === "reminder").length,
         scheduled_reply: jobs.filter((j) => j.type === "scheduled_reply").length,
+        scheduled_message: jobs.filter((j) => j.type === "scheduled_message").length,
+      },
+      history: {
+        completed: Number(historyStats?.completed || 0),
+        failed: Number(historyStats?.failed || 0),
+        cancelled: Number(historyStats?.cancelled || 0),
       },
     };
   }
 
-  /**
-   * Process the queue - run pending jobs
-   */
+  // ========== LEGACY HELPERS ==========
+  scheduleMessage(contactId: number, content: string, scheduledAt: Date, channel = "whatsapp", priority = 0) {
+    return this.addJob({ type: "send_message", payload: { contactId, content, channel }, scheduledAt, priority, maxRetries: 3 });
+  }
+  scheduleBroadcast(groupId: number, content: string, scheduledAt: Date, priority = 0) {
+    return this.addJob({ type: "broadcast", payload: { groupId, content }, scheduledAt, priority, maxRetries: 3 });
+  }
+  scheduleReminder(contactId: number, message: string, scheduledAt: Date) {
+    return this.addJob({ type: "reminder", payload: { contactId, message }, scheduledAt, priority: 1, maxRetries: 2 });
+  }
+
+  // ========== INTERNAL ==========
+
+  /** Process the queue — run ready jobs */
   private async processQueue() {
-    if (this.processing) return;
+    if (this.processing || this.paused) return;
     this.processing = true;
 
     const now = new Date();
     const readyJobs = Array.from(this.queue.values())
-      .filter((job) => job.scheduledAt <= now)
+      .filter((job) => job.scheduledAt <= now && job.status === "pending")
       .sort((a, b) => {
-        // Process higher priority first
         if (a.priority !== b.priority) return b.priority - a.priority;
         return a.scheduledAt.getTime() - b.scheduledAt.getTime();
       });
 
     for (const job of readyJobs) {
       try {
+        job.status = "processing";
+        if (job.dbId) await db.update(scheduledMessages).set({ status: "processing" }).where(eq(scheduledMessages.id, job.dbId));
+
         await this.executeJob(job);
+
+        const completedAt = new Date();
+        if (job.dbId) await db.update(scheduledMessages).set({ status: "completed", sentAt: completedAt, completedAt }).where(eq(scheduledMessages.id, job.dbId));
+
+        // Handle recurring
+        if (job.recurringPattern && job.recurringPattern !== "none") {
+          await this.createNextRecurring(job);
+        }
+
         this.queue.delete(job.id);
         this.emit("job:completed", job);
         console.log(`✅ Job ${job.id} completed`);
-      } catch (error) {
+      } catch (error: any) {
         console.error(`❌ Job ${job.id} failed:`, error);
-        
         job.retries++;
+        job.lastError = error.message || String(error);
+
         if (job.retries >= job.maxRetries) {
+          if (job.dbId) await db.update(scheduledMessages).set({ status: "failed", retries: job.retries, error: job.lastError, completedAt: new Date() }).where(eq(scheduledMessages.id, job.dbId));
           this.queue.delete(job.id);
           this.emit("job:failed", { job, error });
           console.log(`💀 Job ${job.id} permanently failed after ${job.retries} retries`);
         } else {
-          // Retry with exponential backoff
-          const delay = Math.pow(2, job.retries) * 60000; // 2, 4, 8 minutes
+          const delay = Math.pow(2, job.retries) * 60000;
           job.scheduledAt = new Date(now.getTime() + delay);
+          job.status = "pending";
+          if (job.dbId) await db.update(scheduledMessages).set({ retries: job.retries, error: job.lastError, scheduledAt: job.scheduledAt, status: "pending" }).where(eq(scheduledMessages.id, job.dbId));
           this.emit("job:retry", { job, error, nextRetry: job.scheduledAt });
           console.log(`🔄 Job ${job.id} will retry at ${job.scheduledAt}`);
         }
       }
     }
-
     this.processing = false;
   }
 
-  /**
-   * Execute a single job
-   */
+  /** Create the next recurring job occurrence */
+  private async createNextRecurring(job: QueuedJob) {
+    if (!job.recurringPattern || job.recurringPattern === "none") return;
+    let nextDate = new Date(job.scheduledAt);
+    switch (job.recurringPattern) {
+      case "daily": nextDate.setDate(nextDate.getDate() + 1); break;
+      case "weekly": nextDate.setDate(nextDate.getDate() + 7); break;
+      case "monthly": nextDate.setMonth(nextDate.getMonth() + 1); break;
+      default: return;
+    }
+    if (job.recurringEnd && nextDate > new Date(job.recurringEnd)) {
+      console.log(`🔁 Recurring job ${job.id} reached end date`);
+      return;
+    }
+    console.log(`🔁 Creating next recurring job for ${nextDate}`);
+    await this.addJob({
+      type: job.type, payload: { ...job.payload }, scheduledAt: nextDate,
+      priority: job.priority, maxRetries: job.maxRetries, label: job.label,
+      recurringPattern: job.recurringPattern!,
+      recurringEnd: job.recurringEnd instanceof Date ? job.recurringEnd : (job.recurringEnd ? new Date(job.recurringEnd) : undefined),
+    });
+  }
+
+  /** Execute a single job */
   private async executeJob(job: QueuedJob): Promise<void> {
     switch (job.type) {
       case "send_message":
-      case "scheduled_message": // Handle both types the same way
+      case "scheduled_message":
         await this.executeSendMessage(job.payload);
         break;
       case "broadcast":
@@ -251,166 +348,137 @@ class MessageQueue extends EventEmitter {
     }
   }
 
-  /**
-   * Execute send message job - Actually sends via WhatsApp
-   */
-  private async executeSendMessage(payload: {
-    contactId?: number;
-    phone?: string;
-    content: string;
-    channel?: string;
-  }) {
+  /** Send a single message via WhatsApp */
+  private async executeSendMessage(payload: { contactId?: number; phone?: string; content: string; channel?: string }) {
     let phone = payload.phone;
-    
-    // Get contact info if contactId provided
+    let contactName = "";
+
     if (payload.contactId && !phone) {
-      const contact = await db.query.contacts.findFirst({
-        where: eq(contacts.id, payload.contactId),
-      });
-      if (!contact) {
-        throw new Error(`Contact ${payload.contactId} not found`);
-      }
+      const contact = await db.query.contacts.findFirst({ where: eq(contacts.id, payload.contactId) });
+      if (!contact) throw new Error(`Contact ${payload.contactId} not found`);
       phone = contact.phone;
+      contactName = contact.name || "";
     }
+    if (!phone) throw new Error("No phone number provided");
 
-    if (!phone) {
-      throw new Error("No phone number provided");
-    }
-
-    // Check WhatsApp is ready
     const status = whatsappService.getStatus();
-    if (!status.isReady) {
-      throw new Error("WhatsApp is not connected");
-    }
+    if (!status.isReady) throw new Error("WhatsApp is not connected");
 
-    // Format phone number for WhatsApp
     const formattedPhone = phone.replace(/[^0-9]/g, "");
     const chatId = formattedPhone.includes("@") ? formattedPhone : `${formattedPhone}@c.us`;
 
+    // Variable substitution
+    let finalContent = payload.content
+      .replace(/\{\{name\}\}/gi, contactName)
+      .replace(/\{\{phone\}\}/gi, phone)
+      .replace(/\{\{date\}\}/gi, new Date().toLocaleDateString("ar-SA"))
+      .replace(/\{\{time\}\}/gi, new Date().toLocaleTimeString("ar-SA"));
+
     console.log(`📤 Sending scheduled message to ${chatId}`);
+    await whatsappService.sendMessage({ to: chatId, message: finalContent });
 
-    // Actually send via WhatsApp
-    await whatsappService.sendMessage({ to: chatId, message: payload.content });
-
-    // Create message in database
     await db.insert(messages).values({
       messageId: `scheduled-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
       webhookId: "queue-system",
       senderName: "System (Scheduled)",
       senderPhone: phone,
       senderPlatform: payload.channel || "whatsapp",
-      content: payload.content,
+      content: finalContent,
       messageType: "text",
       status: "sent",
       metadata: { scheduled: true, outbound: true },
     });
-
     console.log(`✅ Scheduled message sent to ${phone}`);
   }
 
-  /**
-   * Execute broadcast job - Actually sends to multiple contacts via WhatsApp
-   */
-  private async executeBroadcast(payload: { 
-    groupId?: number; 
-    contactIds?: number[];
-    groupIds?: number[];
-    content: string;
-    delayBetweenMessages?: number; // milliseconds
+  /** Broadcast to multiple contacts */
+  private async executeBroadcast(payload: {
+    groupId?: number; contactIds?: number[]; groupIds?: number[];
+    content: string; delayBetweenMessages?: number;
   }) {
-    // Check WhatsApp is ready
     const status = whatsappService.getStatus();
-    if (!status.isReady) {
-      throw new Error("WhatsApp is not connected");
-    }
+    if (!status.isReady) throw new Error("WhatsApp is not connected");
 
-    const delay = payload.delayBetweenMessages || 3000; // Default 3 seconds between messages
-    const targets: string[] = [];
+    const delay = payload.delayBetweenMessages || 3000;
+    const targets: Array<{ phone: string; name?: string }> = [];
 
-    // Collect target phone numbers from contactIds
-    if (payload.contactIds && payload.contactIds.length > 0) {
-      for (const contactId of payload.contactIds) {
-        const contact = await db.query.contacts.findFirst({
-          where: eq(contacts.id, contactId),
-        });
-        if (contact?.phone) {
-          targets.push(contact.phone);
-        }
+    if (payload.contactIds?.length) {
+      for (const cid of payload.contactIds) {
+        const c = await db.query.contacts.findFirst({ where: eq(contacts.id, cid) });
+        if (c?.phone) targets.push({ phone: c.phone, name: c.name || undefined });
       }
     }
-
-    // Collect phone numbers from group if provided (TODO: implement group logic)
-    if (payload.groupId) {
-      console.log(`📢 Group broadcast to groupId ${payload.groupId} - needs implementation`);
-    }
+    if (payload.groupId) console.log(`📢 Group broadcast to groupId ${payload.groupId}`);
 
     console.log(`📢 Broadcasting to ${targets.length} contacts with ${delay}ms delay`);
+    let sent = 0, failed = 0;
 
-    let sent = 0;
-    let failed = 0;
-
-    for (const phone of targets) {
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
       try {
-        const formattedPhone = phone.replace(/[^0-9]/g, "");
+        const formattedPhone = target.phone.replace(/[^0-9]/g, "");
         const chatId = `${formattedPhone}@c.us`;
-        
-        await whatsappService.sendMessage({ to: chatId, message: payload.content });
-        
-        // Log the message
+        const finalContent = payload.content
+          .replace(/\{\{name\}\}/gi, target.name || "")
+          .replace(/\{\{phone\}\}/gi, target.phone || "")
+          .replace(/\{\{date\}\}/gi, new Date().toLocaleDateString("ar-SA"))
+          .replace(/\{\{time\}\}/gi, new Date().toLocaleTimeString("ar-SA"));
+
+        await whatsappService.sendMessage({ to: chatId, message: finalContent });
         await db.insert(messages).values({
           messageId: `broadcast-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-          webhookId: "queue-system",
-          senderName: "System (Broadcast)",
-          senderPhone: phone,
-          senderPlatform: "whatsapp",
-          content: payload.content,
-          messageType: "text",
-          status: "sent",
+          webhookId: "queue-system", senderName: "System (Broadcast)",
+          senderPhone: target.phone, senderPlatform: "whatsapp",
+          content: finalContent, messageType: "text", status: "sent",
           metadata: { broadcast: true, outbound: true },
         });
-        
         sent++;
-        console.log(`✅ Sent ${sent}/${targets.length} to ${phone}`);
-        
-        // Delay before next message (except for last one)
-        if (targets.indexOf(phone) < targets.length - 1) {
-          await new Promise(resolve => setTimeout(resolve, delay));
-        }
+        console.log(`✅ Sent ${sent}/${targets.length} to ${target.phone}`);
+        if (i < targets.length - 1) await new Promise(r => setTimeout(r, delay));
       } catch (error: any) {
         failed++;
-        console.error(`❌ Failed to send to ${phone}:`, error.message);
+        console.error(`❌ Failed to send to ${target.phone}:`, error.message);
       }
     }
-
     console.log(`📢 Broadcast complete: ${sent} sent, ${failed} failed`);
     this.emit("broadcast:complete", { sent, failed, total: targets.length });
   }
 
-  /**
-   * Execute reminder job
-   */
   private async executeReminder(payload: { contactId: number; message: string }) {
-    this.emit("send:reminder", {
-      contactId: payload.contactId,
-      message: payload.message,
-    });
+    this.emit("send:reminder", { contactId: payload.contactId, message: payload.message });
   }
 
-  /**
-   * Execute scheduled reply job
-   */
   private async executeScheduledReply(payload: any) {
     this.emit("send:scheduled_reply", payload);
   }
 
-  /**
-   * Load pending jobs from database on startup
-   */
+  /** Load pending jobs from database on startup */
   private async loadPendingJobs() {
     try {
-      // In a production system, you would load jobs from a dedicated jobs table
-      // For now, we'll start with an empty queue
-      console.log("📂 Queue initialized");
+      const rows = await db.select().from(scheduledMessages)
+        .where(or(eq(scheduledMessages.status, "pending"), eq(scheduledMessages.status, "processing")));
+
+      for (const row of rows) {
+        const jobId = row.jobId || `job_restored_${row.id}`;
+        const payload = row.payload ? JSON.parse(row.payload as string) : { content: row.content };
+        if (!payload.content && row.content) payload.content = row.content;
+        if (row.recipientPhone && !payload.phone) payload.phone = row.recipientPhone;
+        if (row.recipientGroup && !payload.groupId) payload.groupId = row.recipientGroup;
+
+        const job: QueuedJob = {
+          id: jobId, dbId: row.id,
+          type: (row.type as any) || "scheduled_message",
+          payload, scheduledAt: row.scheduledAt,
+          priority: row.priority || 0, retries: row.retries || 0,
+          maxRetries: row.maxRetries || 3,
+          createdAt: row.createdAt || new Date(), status: "pending",
+          label: row.label || undefined,
+          recurringPattern: row.recurringPattern,
+          recurringEnd: row.recurringEnd,
+        };
+        this.queue.set(jobId, job);
+      }
+      console.log(`📂 Queue initialized — loaded ${rows.length} pending jobs from DB`);
     } catch (error) {
       console.error("Failed to load pending jobs:", error);
     }

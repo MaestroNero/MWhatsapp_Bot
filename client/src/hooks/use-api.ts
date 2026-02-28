@@ -23,11 +23,11 @@ export function useMessages(filters?: { platform?: string; status?: string; sear
   if (filters?.search) params.set("search", filters.search);
   if (filters?.limit) params.set("limit", String(filters.limit));
   const query = params.toString() ? `?${params}` : "";
-  return useFetch<any[]>("messages", `/api/messages${query}`);
+  return useFetch<any[]>("messages", `/api/messages${query}`, true, 3000);
 }
 
 export function useMessageStats() {
-  return useFetch<{ total: number; success: number; error: number; processing: number; today: number }>("message-stats", "/api/messages/stats");
+  return useFetch<{ total: number; success: number; error: number; processing: number; today: number }>("message-stats", "/api/messages/stats", true, 5000);
 }
 
 // ============ ANALYTICS ============
@@ -39,6 +39,7 @@ export function useAnalyticsOverview(period: string) {
       if (!res.ok) throw new Error("Failed to fetch");
       return res.json();
     },
+    refetchInterval: 10000,
   });
 }
 
@@ -50,6 +51,7 @@ export function useAnalyticsTimeline(period: string) {
       if (!res.ok) throw new Error("Failed to fetch");
       return res.json();
     },
+    refetchInterval: 10000,
   });
 }
 
@@ -82,7 +84,7 @@ export function useContacts(filters?: { search?: string; category?: string; bloc
   if (filters?.category) params.set("category", filters.category);
   if (filters?.blocked) params.set("blocked", filters.blocked);
   const query = params.toString() ? `?${params}` : "";
-  return useFetch<any[]>("contacts", `/api/contacts${query}`);
+  return useFetch<any[]>("contacts", `/api/contacts${query}`, true, 3000);
 }
 
 export function useContactMutations() {
@@ -156,7 +158,19 @@ export function useRuleMutations() {
     mutationFn: (data: { content: string; isGroup?: boolean; platform?: string }) =>
       apiRequest("POST", "/api/rules/test", data).then((r) => r.json()),
   });
-  return { create, update, remove, test };
+  const clone = useMutation({
+    mutationFn: (id: number) => apiRequest("POST", `/api/rules/${id}/clone`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["rules"] }),
+  });
+  const resetHits = useMutation({
+    mutationFn: (id: number) => apiRequest("POST", `/api/rules/${id}/reset-hits`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["rules"] }),
+  });
+  const importRules = useMutation({
+    mutationFn: (data: any[]) => apiRequest("POST", "/api/rules/import", data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["rules"] }),
+  });
+  return { create, update, remove, test, clone, resetHits, importRules };
 }
 
 // ============ TEMPLATES ============
@@ -178,7 +192,23 @@ export function useTemplateMutations() {
     mutationFn: (id: number) => apiRequest("DELETE", `/api/templates/${id}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["templates"] }),
   });
-  return { create, update, remove };
+  const clone = useMutation({
+    mutationFn: (id: number) => apiRequest("POST", `/api/templates/${id}/clone`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["templates"] }),
+  });
+  const resetUsage = useMutation({
+    mutationFn: (id: number) => apiRequest("POST", `/api/templates/${id}/reset-usage`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["templates"] }),
+  });
+  const importTemplates = useMutation({
+    mutationFn: (data: any[]) => apiRequest("POST", "/api/templates/import", data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["templates"] }),
+  });
+  const bulk = useMutation({
+    mutationFn: (data: { action: string; ids: number[]; data?: any }) => apiRequest("POST", "/api/templates/bulk", data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["templates"] }),
+  });
+  return { create, update, remove, clone, resetUsage, importTemplates, bulk };
 }
 
 // ============ BLOCKED WORDS ============
@@ -205,7 +235,7 @@ export function useBlockedWordMutations() {
 
 // ============ VIOLATIONS ============
 export function useViolations() {
-  return useFetch<any[]>("violations", "/api/violations");
+  return useFetch<any[]>("violations", "/api/violations", true, 10000);
 }
 
 // ============ SETTINGS ============
@@ -287,18 +317,26 @@ export function useAuditLogs() {
 
 // ============ QUEUE / SCHEDULED MESSAGES ============
 export function useQueueStats() {
-  return useFetch<any>("queue-stats", "/api/queue/stats");
+  return useFetch<any>("queue-stats", "/api/queue/stats", true, 5000);
 }
 
 export function useQueueJobs() {
-  return useFetch<any[]>("queue-jobs", "/api/queue/jobs");
+  return useFetch<any[]>("queue-jobs", "/api/queue/jobs", true, 5000);
+}
+
+export function useQueueHistory(statusFilter?: string) {
+  const params = statusFilter ? `?status=${statusFilter}` : "";
+  return useFetch<any[]>("queue-history", `/api/queue/history${params}`, true, 10000);
 }
 
 export function useScheduleMessage() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: { contactId?: number; phone?: string; groupId?: string; content: string; scheduledAt: string; priority?: number }) => 
-      apiRequest("POST", "/api/queue/schedule-message", data),
+    mutationFn: (data: {
+      contactId?: number; phone?: string; groupId?: string; content: string;
+      scheduledAt: string; priority?: number; label?: string;
+      recurringPattern?: string; recurringEnd?: string; templateId?: number;
+    }) => apiRequest("POST", "/api/queue/schedule-message", data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["queue-jobs"] });
       qc.invalidateQueries({ queryKey: ["queue-stats"] });
@@ -309,8 +347,26 @@ export function useScheduleMessage() {
 export function useScheduleBroadcast() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: { contactIds?: number[]; groupIds?: string[]; content: string; scheduledAt: string; priority?: number }) => 
-      apiRequest("POST", "/api/queue/schedule-broadcast", data),
+    mutationFn: (data: {
+      contactIds?: number[]; groupIds?: string[]; content: string;
+      scheduledAt: string; priority?: number; label?: string;
+      recurringPattern?: string; recurringEnd?: string;
+    }) => apiRequest("POST", "/api/queue/schedule-broadcast", data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["queue-jobs"] });
+      qc.invalidateQueries({ queryKey: ["queue-stats"] });
+    },
+  });
+}
+
+export function useEditJob() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ jobId, ...data }: {
+      jobId: string; content?: string; scheduledAt?: string;
+      priority?: number; label?: string;
+      recurringPattern?: string; recurringEnd?: string;
+    }) => apiRequest("PATCH", `/api/queue/jobs/${jobId}`, data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["queue-jobs"] });
       qc.invalidateQueries({ queryKey: ["queue-stats"] });
@@ -326,6 +382,45 @@ export function useCancelJob() {
       qc.invalidateQueries({ queryKey: ["queue-jobs"] });
       qc.invalidateQueries({ queryKey: ["queue-stats"] });
     },
+  });
+}
+
+export function useBulkCancelJobs() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (jobIds: string[]) => apiRequest("POST", "/api/queue/bulk-cancel", { jobIds }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["queue-jobs"] });
+      qc.invalidateQueries({ queryKey: ["queue-stats"] });
+    },
+  });
+}
+
+export function useRetryJob() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (dbId: number) => apiRequest("POST", `/api/queue/retry/${dbId}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["queue-jobs"] });
+      qc.invalidateQueries({ queryKey: ["queue-stats"] });
+      qc.invalidateQueries({ queryKey: ["queue-history"] });
+    },
+  });
+}
+
+export function usePauseQueue() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => apiRequest("POST", "/api/queue/pause"),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["queue-stats"] }); },
+  });
+}
+
+export function useResumeQueue() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => apiRequest("POST", "/api/queue/resume"),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["queue-stats"] }); },
   });
 }
 

@@ -56,6 +56,7 @@ function connectGlobalWs(toast: any, reconnectAttempts = 10, reconnectInterval =
         globalWs.send(JSON.stringify({ type: "subscribe", channel: "messages" }));
         globalWs.send(JSON.stringify({ type: "subscribe", channel: "security" }));
         globalWs.send(JSON.stringify({ type: "subscribe", channel: "integrations" }));
+        globalWs.send(JSON.stringify({ type: "subscribe", channel: "global" }));
       }
     };
 
