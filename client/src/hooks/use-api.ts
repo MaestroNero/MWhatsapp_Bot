@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 
 // Generic fetch hook
-function useFetch<T>(key: string, path: string, enabled = true) {
+function useFetch<T>(key: string, path: string, enabled = true, refetchInterval?: number | false) {
   return useQuery<T>({
     queryKey: [key],
     queryFn: async () => {
@@ -11,23 +11,68 @@ function useFetch<T>(key: string, path: string, enabled = true) {
       return res.json();
     },
     enabled,
-    // WebSocket handles real-time updates — no polling needed
-    refetchInterval: false,
+    refetchInterval: refetchInterval ?? false,
   });
 }
 
 // ============ MESSAGES ============
-export function useMessages(filters?: { platform?: string; status?: string; search?: string }) {
+export function useMessages(filters?: { platform?: string; status?: string; search?: string; limit?: number }) {
   const params = new URLSearchParams();
   if (filters?.platform) params.set("platform", filters.platform);
   if (filters?.status) params.set("status", filters.status);
   if (filters?.search) params.set("search", filters.search);
+  if (filters?.limit) params.set("limit", String(filters.limit));
   const query = params.toString() ? `?${params}` : "";
   return useFetch<any[]>("messages", `/api/messages${query}`);
 }
 
 export function useMessageStats() {
   return useFetch<{ total: number; success: number; error: number; processing: number; today: number }>("message-stats", "/api/messages/stats");
+}
+
+// ============ ANALYTICS ============
+export function useAnalyticsOverview(period: string) {
+  return useQuery<any>({
+    queryKey: ["analytics-overview", period],
+    queryFn: async () => {
+      const res = await fetch(`/api/analytics/overview?period=${period}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch");
+      return res.json();
+    },
+  });
+}
+
+export function useAnalyticsTimeline(period: string) {
+  return useQuery<{ label: string; value: number }[]>({
+    queryKey: ["analytics-timeline", period],
+    queryFn: async () => {
+      const res = await fetch(`/api/analytics/timeline?period=${period}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch");
+      return res.json();
+    },
+  });
+}
+
+export function useAnalyticsHeatmap(period: string) {
+  return useQuery<{ hour: number; count: number }[]>({
+    queryKey: ["analytics-heatmap", period],
+    queryFn: async () => {
+      const res = await fetch(`/api/analytics/heatmap?period=${period}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch");
+      return res.json();
+    },
+  });
+}
+
+export function useAnalyticsTopContacts(period: string) {
+  return useQuery<{ phone: string; name: string; count: number }[]>({
+    queryKey: ["analytics-top-contacts", period],
+    queryFn: async () => {
+      const res = await fetch(`/api/analytics/top-contacts?period=${period}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch");
+      return res.json();
+    },
+  });
 }
 
 // ============ CONTACTS ============
@@ -252,7 +297,7 @@ export function useQueueJobs() {
 export function useScheduleMessage() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: { contactId?: string; groupId?: string; content: string; scheduledAt: string; priority?: number }) => 
+    mutationFn: (data: { contactId?: number; phone?: string; groupId?: string; content: string; scheduledAt: string; priority?: number }) => 
       apiRequest("POST", "/api/queue/schedule-message", data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["queue-jobs"] });
@@ -264,7 +309,7 @@ export function useScheduleMessage() {
 export function useScheduleBroadcast() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: { contactIds?: string[]; groupIds?: string[]; content: string; scheduledAt: string; priority?: number }) => 
+    mutationFn: (data: { contactIds?: number[]; groupIds?: string[]; content: string; scheduledAt: string; priority?: number }) => 
       apiRequest("POST", "/api/queue/schedule-broadcast", data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["queue-jobs"] });

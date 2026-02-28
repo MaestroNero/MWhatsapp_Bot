@@ -16,7 +16,7 @@ import {
 import OpenAI from "openai";
 import { processKeywordRules, checkBlockedWords, testMessage } from "./keyword-engine";
 import { telegramBot } from "./telegram-bot";
-import { emitNewMessage, emitMessageStatus, emitStatsUpdate, emitNotification } from "./websocket";
+import { emitNewMessage, emitMessageStatus, emitStatsUpdate, emitNotification, emitDataChanged } from "./websocket";
 import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 
@@ -171,6 +171,52 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // ======================
+  // ANALYTICS ROUTES
+  // ======================
+  app.get("/api/analytics/overview", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const data = await storage.getAnalyticsOverview(period);
+    res.json(data);
+  });
+
+  app.get("/api/analytics/timeline", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const data = await storage.getAnalyticsTimeline(period);
+    res.json(data);
+  });
+
+  app.get("/api/analytics/heatmap", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const data = await storage.getAnalyticsHourlyHeatmap(period);
+    res.json(data);
+  });
+
+  app.get("/api/analytics/top-contacts", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const limit = Number(req.query.limit) || 10;
+    const data = await storage.getAnalyticsTopContacts(period, limit);
+    res.json(data);
+  });
+
+  app.get("/api/analytics/export", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const rows = await storage.getAnalyticsExport(period);
+    
+    // Build CSV
+    const header = "ID,الاسم,الهاتف,المنصة,المحتوى,الاتجاه,مجموعة,اسم المجموعة,الحالة,رد AI,التاريخ";
+    const csvRows = rows.map((r: any) => {
+      const content = String(r.content || "").replace(/"/g, '""').replace(/\n/g, " ");
+      const aiResp = String(r.aiResponse || "").replace(/"/g, '""').replace(/\n/g, " ");
+      return `${r.id},"${r.senderName || ""}","${r.senderPhone || ""}","${r.platform}","${content}","${r.direction}","${r.isGroup ? "نعم" : "لا"}","${r.groupName || ""}","${r.status}","${aiResp}","${r.createdAt}"`;
+    });
+    
+    const csv = "\uFEFF" + header + "\n" + csvRows.join("\n"); // BOM for Arabic support in Excel
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename=analytics-${period}-${new Date().toISOString().split("T")[0]}.csv`);
+    res.send(csv);
+  });
+
+  // ======================
   // MESSAGES ROUTES
   // ======================
   app.get("/api/messages/stats", authMiddleware(), async (_req, res) => {
@@ -290,17 +336,15 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       if (!contact) {
         await storage.createContact({
           phone: senderPhone,
-          name: input.sender.name || null,
+          name: isGroup ? (input.group?.name || input.sender.name || null) : (input.sender.name || null),
           platform: input.sender.platform,
           totalMessages: 1,
           lastMessageAt: new Date() as any,
         });
       } else {
-        await storage.updateContact(contact.id, {
-          totalMessages: (contact.totalMessages || 0) + 1,
-          lastMessageAt: new Date(),
-          name: input.sender.name || contact.name,
-        } as any);
+        await storage.incrementContactMessages(contact.id, {
+          name: isGroup ? (input.group?.name || contact.name) : (input.sender.name || contact.name),
+        });
       }
 
       // 5. Process keyword rules
@@ -485,6 +529,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     try {
       const data = insertContactSchema.parse(req.body);
       const c = await storage.createContact(data);
+      emitDataChanged("contacts", "created");
       res.json(c);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -498,6 +543,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const data = updateContactSchema.parse(req.body);
       const c = await storage.updateContact(Number(req.params.id), data);
       if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+      emitDataChanged("contacts", "updated");
       res.json(c);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -508,6 +554,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.delete("/api/contacts/:id", authMiddleware("admin"), async (req, res) => {
     await storage.deleteContact(Number(req.params.id));
     await storage.createAuditLog({ userId: (req as any).user.userId, action: "delete_contact", target: `contact:${req.params.id}` });
+    emitDataChanged("contacts", "deleted");
     res.json({ message: "تم حذف جهة الاتصال" });
   });
 
@@ -517,6 +564,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const c = await storage.blockContact(Number(req.params.id), reason, duration);
       if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
       await storage.createAuditLog({ userId: (req as any).user.userId, action: "block_contact", target: `contact:${req.params.id}`, details: reason });
+      emitDataChanged("contacts", "updated");
       res.json(c);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -528,6 +576,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const c = await storage.unblockContact(Number(req.params.id));
     if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
     await storage.createAuditLog({ userId: (req as any).user.userId, action: "unblock_contact", target: `contact:${req.params.id}` });
+    emitDataChanged("contacts", "updated");
     res.json(c);
   });
 
@@ -591,6 +640,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const data = insertKeywordRuleSchema.parse(req.body);
       const r = await storage.createKeywordRule(data);
       await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_rule", target: `rule:${r.id}`, details: `قاعدة جديدة: ${r.name}` });
+      emitDataChanged("rules", "created");
       res.json(r);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -603,6 +653,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const data = updateKeywordRuleSchema.parse(req.body);
       const r = await storage.updateKeywordRule(Number(req.params.id), data);
       if (!r) return res.status(404).json({ message: "القاعدة غير موجودة" });
+      emitDataChanged("rules", "updated");
       res.json(r);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -613,6 +664,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.delete("/api/rules/:id", authMiddleware("admin"), async (req, res) => {
     await storage.deleteKeywordRule(Number(req.params.id));
     await storage.createAuditLog({ userId: (req as any).user.userId, action: "delete_rule", target: `rule:${req.params.id}` });
+    emitDataChanged("rules", "deleted");
     res.json({ message: "تم حذف القاعدة" });
   });
 
@@ -644,6 +696,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     try {
       const data = insertTemplateSchema.parse(req.body);
       const t = await storage.createTemplate(data);
+      emitDataChanged("templates", "created");
       res.json(t);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -657,6 +710,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const data = updateTemplateSchema.parse(req.body);
       const t = await storage.updateTemplate(Number(req.params.id), data);
       if (!t) return res.status(404).json({ message: "القالب غير موجود" });
+      emitDataChanged("templates", "updated");
       res.json(t);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -666,6 +720,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.delete("/api/templates/:id", authMiddleware("admin"), async (req, res) => {
     await storage.deleteTemplate(Number(req.params.id));
+    emitDataChanged("templates", "deleted");
     res.json({ message: "تم حذف القالب" });
   });
 
@@ -681,6 +736,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const data = insertBlockedWordSchema.parse(req.body);
       const w = await storage.createBlockedWord(data);
       await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_blocked_word", details: `كلمة محظورة: ${w.word}` });
+      emitDataChanged("blocked-words", "created");
       res.json(w);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -693,6 +749,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const data = updateBlockedWordSchema.parse(req.body);
       const w = await storage.updateBlockedWord(Number(req.params.id), data);
       if (!w) return res.status(404).json({ message: "الكلمة غير موجودة" });
+      emitDataChanged("blocked-words", "updated");
       res.json(w);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -702,6 +759,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.delete("/api/blocked-words/:id", authMiddleware("admin"), async (req, res) => {
     await storage.deleteBlockedWord(Number(req.params.id));
+    emitDataChanged("blocked-words", "deleted");
     res.json({ message: "تم حذف الكلمة المحظورة" });
   });
 
@@ -724,6 +782,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const data = updateAiConfigSchema.parse(req.body);
       const config = await storage.updateAiConfig(data);
       await storage.createAuditLog({ userId: (req as any).user.userId, action: "update_ai_config", details: JSON.stringify(data) });
+      emitDataChanged("ai-config", "updated");
       res.json(config);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -739,6 +798,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     try {
       const data = updateAntiSpamSchema.parse(req.body);
       const config = await storage.updateAntiSpamConfig(data);
+      emitDataChanged("anti-spam-config", "updated");
       res.json(config);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -754,6 +814,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     try {
       const data = updateAutoReplySchema.parse(req.body);
       const config = await storage.updateAutoReplySchedule(data);
+      emitDataChanged("auto-reply-schedule", "updated");
       res.json(config);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -1020,30 +1081,39 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       try {
         console.log(`[WhatsApp] 📩 ${msg.senderName} (${msg.from}): "${msg.body.substring(0, 80)}"${msg.isGroup ? ` [Group: ${msg.groupName}]` : ""}`);
         
+        // Skip status@broadcast and @lid messages (extra safety)
+        const senderPhone = msg.from.replace(/@(c\.us|g\.us|s\.whatsapp\.net)$/i, "");
+        if (senderPhone === "status@broadcast" || senderPhone.includes("@broadcast") || senderPhone.includes("@lid")) {
+          console.log(`[WhatsApp] ⏭️ Skipping status/lid message from: ${senderPhone}`);
+          return null;
+        }
+        
         // Get bot settings
         const botSettings = await storage.getBotSettings();
         
-        // Extract phone number
-        const senderPhone = msg.from.replace("@c.us", "").replace("@g.us", "");
-        
-        // ===== ALWAYS: Create/update contact & save message =====
-        const contact = await storage.getContactByPhone(senderPhone);
+        // ===== Create/update contact for private messages =====
+        let contact = await storage.getContactByPhone(senderPhone);
         const isNewContact = !contact;
         
-        if (isNewContact) {
-          await storage.createContact({
-            phone: senderPhone,
-            name: msg.senderName || null,
-            platform: "whatsapp",
-            totalMessages: 1,
-            lastMessageAt: new Date() as any,
-          });
-        } else if (contact) {
-          await storage.updateContact(contact.id, {
-            totalMessages: (contact.totalMessages || 0) + 1,
-            lastMessageAt: new Date(),
-            name: msg.senderName || contact.name,
-          } as any);
+        try {
+          // Create or update contact for ALL messages (private and group)
+          if (isNewContact) {
+            contact = await storage.createContact({
+              phone: senderPhone,
+              name: msg.isGroup ? (msg.groupName || msg.senderName || null) : (msg.senderName || null),
+              platform: "whatsapp",
+              totalMessages: 1,
+              lastMessageAt: new Date() as any,
+            }) || null;
+          } else if (contact) {
+            // Use direct SQL increment for totalMessages to avoid race conditions
+            await storage.incrementContactMessages(contact.id, {
+              name: msg.isGroup ? (msg.groupName || contact.name) : (msg.senderName || contact.name),
+            });
+          }
+        } catch (contactError) {
+          console.error("[WhatsApp] Contact create/update error:", (contactError as Error).message);
+          // Continue — don't let contact error prevent message saving
         }
         
         // Forward to Telegram if configured
@@ -1194,6 +1264,18 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           } catch (e) { /* ignore stats error */ }
         }
         
+        // Replace template variables ({{name}}, {{phone}}, etc.) before sending
+        if (response) {
+          const contactName = msg.senderName || contact?.name || senderPhone;
+          response = response
+            .replace(/\{\{name\}\}/gi, contactName)
+            .replace(/\{\{phone\}\}/gi, senderPhone)
+            .replace(/\{\{platform\}\}/gi, "whatsapp")
+            .replace(/\{\{group\}\}/gi, msg.groupName || "")
+            .replace(/\{\{date\}\}/gi, new Date().toLocaleDateString("ar-SA"))
+            .replace(/\{\{time\}\}/gi, new Date().toLocaleTimeString("ar-SA"));
+        }
+
         // Add typing delay if enabled
         if (response && botSettings.replyDelay > 0) {
           await new Promise(resolve => setTimeout(resolve, botSettings.replyDelay));

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Layout } from "@/components/layout";
 import { useContacts, useContactMutations } from "@/hooks/use-api";
-import { Plus, Search, Ban, CheckCircle, Trash2, Edit, X, User, Phone } from "lucide-react";
+import { Plus, Search, Ban, CheckCircle, Trash2, Edit, X, User, Phone, Users } from "lucide-react";
 import { motion } from "framer-motion";
 import { format } from "date-fns";
 
@@ -90,13 +90,14 @@ export default function ContactsPage() {
                 className={`bg-card/40 border rounded-xl p-4 flex items-center justify-between ${c.isBlocked ? "border-red-500/30" : "border-white/10"}`}
               >
                 <div className="flex items-center gap-4">
-                  <div className={`w-10 h-10 rounded-full flex items-center justify-center ${c.isBlocked ? "bg-red-500/20" : "bg-primary/20"}`}>
-                    <User className={`w-5 h-5 ${c.isBlocked ? "text-red-400" : "text-primary"}`} />
+                  <div className={`w-10 h-10 rounded-full flex items-center justify-center ${c.isBlocked ? "bg-red-500/20" : c.phone?.includes("-") ? "bg-blue-500/20" : "bg-primary/20"}`}>
+                    {c.phone?.includes("-") ? <Users className="w-5 h-5 text-blue-400" /> : <User className={`w-5 h-5 ${c.isBlocked ? "text-red-400" : "text-primary"}`} />}
                   </div>
                   <div>
                     <div className="font-medium flex items-center gap-2">
                       {c.name || "بدون اسم"}
                       <span className={`w-2 h-2 rounded-full ${categories.find(cat => cat.value === c.category)?.color}`} />
+                      {c.phone?.includes("-") && <span className="text-xs bg-blue-500/20 text-blue-400 px-1.5 py-0.5 rounded">مجموعة</span>}
                       {c.isBlocked && <span className="text-xs bg-red-500/20 text-red-400 px-2 py-0.5 rounded">محظور</span>}
                     </div>
                     <div className="text-sm text-muted-foreground flex items-center gap-2">

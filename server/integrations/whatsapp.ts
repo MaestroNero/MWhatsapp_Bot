@@ -346,22 +346,67 @@ class WhatsAppService extends EventEmitter {
         }
       });
 
-      // Message event
-      this.client.on("message", async (msg: any) => {
+      // Track processed message IDs to avoid duplicates from both events
+      const processedMessages = new Set<string>();
+
+      // Core message processing function (shared by both event listeners)
+      const handleIncomingMessage = async (msg: any, eventSource: string) => {
         try {
+          const msgId = msg.id?._serialized || msg.id?.id || String(msg.id);
+          
+          // Dedup — skip if already processed by the other event
+          if (processedMessages.has(msgId)) return;
+          processedMessages.add(msgId);
+          // Keep set from growing forever (clean old entries)
+          if (processedMessages.size > 500) {
+            const arr = Array.from(processedMessages);
+            arr.splice(0, 250).forEach(id => processedMessages.delete(id));
+          }
+
+          console.log(`[WhatsApp] 🔔 RAW ${eventSource}: from=${msg.from} fromMe=${msg.fromMe} type=${msg.type} body="${(msg.body || "").substring(0, 40)}"`);
+
+          // Skip WhatsApp Status/Story updates — they come from "status@broadcast"
+          if (msg.from === "status@broadcast" || msg.id?.remote === "status@broadcast") {
+            return;
+          }
+          // Skip own outgoing messages (we only want incoming)
+          if (msg.fromMe) {
+            return;
+          }
+
+          // Resolve the real phone number and chat info
           const chat = await msg.getChat();
           const contact = await msg.getContact();
+          
+          // For @lid (Linked Identity) messages, resolve the real phone from chat/contact
+          let resolvedFrom = msg.from;
+          if (msg.from?.includes("@lid")) {
+            // Try to get real phone from: chat ID → contact number → author field
+            const chatId = chat.id?._serialized || chat.id?.user;
+            if (chatId && chatId.includes("@c.us")) {
+              resolvedFrom = chatId; // chat ID has real phone (e.g. 967774343672@c.us)
+            } else if (contact?.number) {
+              resolvedFrom = `${contact.number}@c.us`;
+            } else if (contact?.id?.user) {
+              resolvedFrom = `${contact.id.user}@c.us`;
+            } else {
+              // Last resort — use the LID number itself
+              console.log(`[WhatsApp] ⚠️ Could not resolve @lid phone for ${msg.from}, using chat id: ${chatId}`);
+              resolvedFrom = chatId || msg.from;
+            }
+            console.log(`[WhatsApp] 🔄 Resolved @lid: ${msg.from} → ${resolvedFrom}`);
+          }
 
           const whatsappMsg: WhatsAppMessage = {
             id: msg.id._serialized,
-            from: msg.from,
+            from: resolvedFrom,
             to: msg.to,
             body: msg.body,
             timestamp: msg.timestamp * 1000,
             isGroup: chat.isGroup,
             groupId: chat.isGroup ? chat.id._serialized : undefined,
             groupName: chat.isGroup ? chat.name : undefined,
-            senderName: contact.pushname || contact.name || msg.from,
+            senderName: contact.pushname || contact.name || resolvedFrom,
             hasMedia: msg.hasMedia,
             mediaType: msg.type !== "chat" ? msg.type : undefined,
           };
@@ -373,9 +418,15 @@ class WhatsAppService extends EventEmitter {
             this.messageHandler(whatsappMsg);
           }
         } catch (error) {
-          console.error("[WhatsApp] Error processing message:", error);
+          console.error(`[WhatsApp] Error processing message (${eventSource}):`, error);
         }
-      });
+      };
+
+      // Listen on BOTH events for maximum reliability
+      // "message" — fires for incoming messages only (most reliable for private DMs)
+      this.client.on("message", (msg: any) => handleIncomingMessage(msg, "message"));
+      // "message_create" — fires for all messages (backup, catches group messages better)
+      this.client.on("message_create", (msg: any) => handleIncomingMessage(msg, "message_create"));
 
       // Initialize client
       console.log("[WhatsApp] Initializing client (may take 30-90 seconds without --single-process)...");
@@ -413,6 +464,12 @@ class WhatsAppService extends EventEmitter {
   async sendMessage(options: SendMessageOptions): Promise<boolean> {
     if (!this.client || !this.status.isReady) {
       throw new Error("WhatsApp client is not ready");
+    }
+
+    // Block sending to status@broadcast — this would create a WhatsApp Status/Story instead of a DM
+    if (options.to === "status@broadcast" || options.to?.includes("broadcast")) {
+      console.warn("[WhatsApp] ⛔ Blocked send to status@broadcast — would create a Status/Story");
+      throw new Error("Cannot send to status@broadcast");
     }
 
     try {

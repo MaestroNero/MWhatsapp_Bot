@@ -3,17 +3,17 @@
  * صفحة المحادثات - واجهة محادثة محسّنة بالكامل
  */
 
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, Fragment } from "react";
 import { Layout } from "@/components/layout";
 import { useContacts, useMessages } from "@/hooks/use-api";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  MessageCircle, Send, Search, Phone, User, Clock,
+  MessageCircle, Send, Search, Phone, User, Clock, Users,
   CheckCheck, Check, MoreVertical, Paperclip, Smile,
   ArrowRight, Bot, Copy, Ban, Trash2, Download,
   WifiOff, RefreshCw, X, Zap, ChevronDown, Loader2,
-  SearchX, Wifi, Smartphone,
+  SearchX, Wifi, Smartphone, Reply,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { formatDistanceToNow } from "date-fns";
@@ -44,6 +44,34 @@ function getInitials(name: string) {
   return name.slice(0, 2).toUpperCase();
 }
 
+// ─── Sender colors for group chats ───
+const SENDER_COLORS = [
+  "text-rose-400", "text-blue-400", "text-emerald-400",
+  "text-amber-400", "text-violet-400", "text-cyan-400",
+  "text-pink-400", "text-teal-400", "text-orange-400",
+  "text-indigo-400", "text-lime-400", "text-fuchsia-400",
+];
+
+function getSenderColor(name: string) {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
+  return SENDER_COLORS[Math.abs(hash) % SENDER_COLORS.length];
+}
+
+// ─── Date helpers ───
+function getDateLabel(date: Date): string {
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return "اليوم";
+  if (date.toDateString() === yesterday.toDateString()) return "أمس";
+  return date.toLocaleDateString("ar-SA", { day: "numeric", month: "long", year: "numeric" });
+}
+
+function isSameDay(d1: Date, d2: Date): boolean {
+  return d1.toDateString() === d2.toDateString();
+}
+
 // ─── Quick replies ───
 const QUICK_REPLIES = [
   { emoji: "👋", text: "مرحباً! كيف يمكنني مساعدتك؟" },
@@ -71,6 +99,8 @@ interface Conversation {
   unreadCount: number;
   platform: string;
   lastActivity?: string | null;
+  isGroup: boolean;
+  groupName?: string;
 }
 
 interface Message {
@@ -81,16 +111,17 @@ interface Message {
   timestamp: Date;
   status: "sent" | "delivered" | "read" | "failed";
   originalContent?: string; // for retry
+  senderName?: string; // for group messages
 }
 
 export default function ConversationsPage() {
   const { data: contacts = [] } = useContacts();
-  const { data: allMessages = [] } = useMessages({});
+  const { data: allMessages = [] } = useMessages({ limit: 1000 });
   const [selectedConversation, setSelectedConversation] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [newMessage, setNewMessage] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [filter, setFilter] = useState<"all" | "unread">("all");
+  const [filter, setFilter] = useState<"all" | "people" | "groups" | "unread">("all");
   const [showMobileChat, setShowMobileChat] = useState(false);
 
   // New states for enhancements
@@ -101,8 +132,13 @@ export default function ConversationsPage() {
   const [showChatSearch, setShowChatSearch] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [showScrollBtn, setShowScrollBtn] = useState(false);
+  const [newMsgCount, setNewMsgCount] = useState(0);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
   const inputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const emojiRef = useRef<HTMLDivElement>(null);
@@ -147,16 +183,18 @@ export default function ConversationsPage() {
         if (selectedConversation && msg.data.senderPhone === selectedConversation.phone) {
           setMessages((prev) => {
             if (prev.some((m) => m.id === String(msg.data.id))) return prev;
+            const isOutbound = msg.data.direction === "outbound";
             const newMsgs = [...prev];
             newMsgs.push({
               id: String(msg.data.id),
               content: msg.data.content,
-              isOutgoing: false,
+              isOutgoing: isOutbound,
               isAiResponse: false,
               timestamp: new Date(msg.data.createdAt || Date.now()),
-              status: "read",
+              status: isOutbound ? "delivered" : "read",
+              senderName: msg.data.senderName || undefined,
             });
-            if (msg.data.aiResponse) {
+            if (!isOutbound && msg.data.aiResponse) {
               newMsgs.push({
                 id: `${msg.data.id}-ai`,
                 content: msg.data.aiResponse,
@@ -170,6 +208,7 @@ export default function ConversationsPage() {
           });
         }
         queryClient.invalidateQueries({ queryKey: ["contacts"] });
+        queryClient.invalidateQueries({ queryKey: ["messages"] });
       }
       if (msg.type === "message:status" && msg.data) {
         queryClient.invalidateQueries({ queryKey: ["messages"] });
@@ -177,22 +216,66 @@ export default function ConversationsPage() {
     },
   });
 
-  // ─── Build conversation list ───
+  // ─── Build conversation list (from BOTH contacts AND messages) ───
   const conversations: Conversation[] = useMemo(() => {
-    return contacts.map((contact: any) => {
-      const contactMessages = allMessages.filter((m: any) => m.senderPhone === contact.phone);
-      const lastMsg = contactMessages[0];
+    const contactPhones = new Set(contacts.map((c: any) => c.phone));
+    
+    // 1. Build from contacts (primary source)
+    const fromContacts = contacts
+      .filter((contact: any) => {
+        const phone = contact.phone || "";
+        if (phone === "status@broadcast" || phone.includes("@lid") || phone.includes("@broadcast")) return false;
+        return true;
+      })
+      .map((contact: any) => {
+        const contactMessages = allMessages.filter((m: any) => m.senderPhone === contact.phone);
+        const lastMsg = contactMessages[0];
+        const isGroup = contactMessages.some((m: any) => m.isGroup) || contact.phone?.includes("-");
+        const groupMsg = contactMessages.find((m: any) => m.groupName);
+        const groupName = groupMsg?.groupName || (isGroup ? contact.name : undefined);
+        return {
+          id: contact.id.toString(),
+          phone: contact.phone,
+          name: isGroup ? (groupName || contact.name || contact.phone) : (contact.name || contact.phone),
+          lastMessage: lastMsg?.content || "لا توجد رسائل",
+          lastMessageTime: lastMsg?.createdAt ? new Date(lastMsg.createdAt) : new Date(),
+          unreadCount: contactMessages.filter((m: any) => m.status === "processing").length,
+          platform: contact.platform || "whatsapp",
+          lastActivity: contact.lastMessageAt,
+          isGroup,
+          groupName,
+        };
+      });
+
+    // 2. Discover conversations from messages that have no matching contact
+    const orphanPhones = new Map<string, any[]>();
+    allMessages.forEach((m: any) => {
+      if (!m.senderPhone || contactPhones.has(m.senderPhone)) return;
+      if (m.senderPhone === "status@broadcast" || m.senderPhone.includes("@lid") || m.senderPhone.includes("@broadcast")) return;
+      if (!orphanPhones.has(m.senderPhone)) orphanPhones.set(m.senderPhone, []);
+      orphanPhones.get(m.senderPhone)!.push(m);
+    });
+
+    const fromMessages: Conversation[] = Array.from(orphanPhones.entries()).map(([phone, msgs]) => {
+      const lastMsg = msgs[0];
+      const isGroup = msgs.some((m: any) => m.isGroup) || phone.includes("-");
+      const groupMsg = msgs.find((m: any) => m.groupName);
+      const groupName = groupMsg?.groupName;
       return {
-        id: contact.id.toString(),
-        phone: contact.phone,
-        name: contact.name || contact.phone,
+        id: `msg-${phone}`,
+        phone,
+        name: isGroup ? (groupName || phone) : (msgs[0]?.senderName || phone),
         lastMessage: lastMsg?.content || "لا توجد رسائل",
         lastMessageTime: lastMsg?.createdAt ? new Date(lastMsg.createdAt) : new Date(),
-        unreadCount: contactMessages.filter((m: any) => m.status === "processing").length,
-        platform: contact.platform || "whatsapp",
-        lastActivity: contact.lastMessageAt,
+        unreadCount: msgs.filter((m: any) => m.status === "processing").length,
+        platform: "whatsapp",
+        lastActivity: null,
+        isGroup,
+        groupName,
       };
-    }).sort((a: Conversation, b: Conversation) =>
+    });
+
+    return [...fromContacts, ...fromMessages].sort((a: Conversation, b: Conversation) =>
       b.lastMessageTime.getTime() - a.lastMessageTime.getTime()
     );
   }, [contacts, allMessages]);
@@ -201,8 +284,11 @@ export default function ConversationsPage() {
   const filteredConversations = useMemo(() => {
     return conversations.filter((conv) => {
       const matchesTxt = conv.name.toLowerCase().includes(searchQuery.toLowerCase()) || conv.phone.includes(searchQuery);
-      if (filter === "unread") return matchesTxt && conv.unreadCount > 0;
-      return matchesTxt;
+      if (!matchesTxt) return false;
+      if (filter === "people") return !conv.isGroup;
+      if (filter === "groups") return conv.isGroup;
+      if (filter === "unread") return conv.unreadCount > 0;
+      return true;
     });
   }, [conversations, searchQuery, filter]);
 
@@ -214,36 +300,70 @@ export default function ConversationsPage() {
       .map((m: any): Message => ({
         id: m.id.toString(),
         content: m.content,
-        isOutgoing: false,
+        isOutgoing: m.direction === "outbound",
         isAiResponse: false,
         timestamp: new Date(m.createdAt),
-        status: (m.status === "success" ? "read" : "sent") as Message["status"],
+        status: (m.status === "success" ? "read" : m.status === "sent" ? "delivered" : "sent") as Message["status"],
+        senderName: m.senderName || undefined,
       }));
 
     // Interleave AI responses
     const full: Message[] = [];
-    const rawAIs = allMessages.filter((m: any) => m.senderPhone === selectedConversation.phone && m.aiResponse);
+    const rawAIs = allMessages.filter((m: any) => m.senderPhone === selectedConversation.phone && m.aiResponse && m.direction !== "outbound");
     convMessages.forEach((msg) => {
       full.push(msg);
-      const raw = rawAIs.find((m: any) => m.id.toString() === msg.id);
-      if (raw?.aiResponse) {
-        full.push({
-          id: `${msg.id}-ai`,
-          content: raw.aiResponse,
-          isOutgoing: true,
-          isAiResponse: true,
-          timestamp: new Date(msg.timestamp.getTime() + 1000),
-          status: "delivered",
-        });
+      if (!msg.isOutgoing) {
+        const raw = rawAIs.find((m: any) => m.id.toString() === msg.id);
+        if (raw?.aiResponse) {
+          full.push({
+            id: `${msg.id}-ai`,
+            content: raw.aiResponse,
+            isOutgoing: true,
+            isAiResponse: true,
+            timestamp: new Date(msg.timestamp.getTime() + 1000),
+            status: "delivered",
+          });
+        }
       }
     });
 
     setMessages(full.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime()));
   }, [selectedConversation, allMessages]);
 
-  // ─── Scroll to bottom ───
-  useEffect(() => {
+  // ─── Scroll tracking ───
+  const handleScroll = useCallback(() => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    const { scrollTop, scrollHeight, clientHeight } = container;
+    const nearBottom = scrollHeight - scrollTop - clientHeight < 100;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollBtn(!nearBottom);
+    if (nearBottom) setNewMsgCount(0);
+  }, []);
+
+  const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    setNewMsgCount(0);
+    setShowScrollBtn(false);
+  }, []);
+
+  // ─── Group member count ───
+  const groupMemberCount = useMemo(() => {
+    if (!selectedConversation?.isGroup) return 0;
+    const names = new Set<string>();
+    messages.forEach(m => {
+      if (!m.isOutgoing && m.senderName) names.add(m.senderName);
+    });
+    return names.size;
+  }, [selectedConversation, messages]);
+
+  // ─── Scroll to bottom (only when near bottom) ───
+  useEffect(() => {
+    if (isNearBottomRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    } else {
+      setNewMsgCount(prev => prev + 1);
+    }
   }, [messages]);
 
   // ─── In-chat search results ───
@@ -254,8 +374,14 @@ export default function ConversationsPage() {
 
   // ─── Send message ───
   const handleSend = useCallback(async (content?: string) => {
-    const text = content || newMessage.trim();
+    let text = content || newMessage.trim();
     if (!text || !selectedConversation) return;
+
+    // Add quote prefix if replying to a message (only for typed messages, not quick replies)
+    if (replyTo && !content) {
+      const quotedText = replyTo.content.slice(0, 80) + (replyTo.content.length > 80 ? '...' : '');
+      text = `> ${quotedText}\n\n${text}`;
+    }
 
     if (!isWhatsAppConnected) {
       toast({ title: "WhatsApp غير متصل", description: "يرجى الاتصال بـ WhatsApp أولاً", variant: "destructive" });
@@ -277,16 +403,21 @@ export default function ConversationsPage() {
     setNewMessage("");
     setShowQuickReplies(false);
     setShowEmojiPicker(false);
+    setReplyTo(null);
 
     // Typing indicator
     setIsTyping(true);
 
     try {
+      // For groups, append @g.us so WhatsApp sends to the group, not as a DM
+      const toAddress = selectedConversation.isGroup 
+        ? `${selectedConversation.phone}@g.us` 
+        : selectedConversation.phone;
       const res = await fetch("/api/whatsapp/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ to: selectedConversation.phone, message: text }),
+        body: JSON.stringify({ to: toAddress, message: text }),
       });
       const data = await res.json();
 
@@ -303,7 +434,7 @@ export default function ConversationsPage() {
       setMessages((prev) => prev.map((m) => m.id === tempId ? { ...m, status: "failed" as const } : m));
       toast({ title: "خطأ في الشبكة", description: "تعذر الاتصال بالخادم", variant: "destructive" });
     }
-  }, [newMessage, selectedConversation, isWhatsAppConnected, toast]);
+  }, [newMessage, selectedConversation, isWhatsAppConnected, replyTo, toast]);
 
   // ─── Retry failed message ───
   const handleRetry = useCallback((msg: Message) => {
@@ -374,21 +505,28 @@ export default function ConversationsPage() {
                 className="w-full bg-muted/50 border-0 rounded-xl pr-10 pl-4 py-2.5 text-sm focus:ring-2 focus:ring-primary/30 outline-none"
               />
             </div>
-            <div className="flex gap-2">
-              {(["all", "unread"] as const).map((f) => (
-                <button
-                  key={f}
-                  onClick={() => setFilter(f)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${filter === f ? "bg-primary text-primary-foreground" : "bg-muted/50 hover:bg-accent text-muted-foreground"}`}
-                >
-                  {f === "all" ? "الكل" : "غير مقروء"}
-                  {f === "unread" && conversations.filter((c) => c.unreadCount > 0).length > 0 && (
-                    <span className="mr-1 px-1.5 py-0.5 bg-primary-foreground/20 rounded-full text-[10px]">
-                      {conversations.filter((c) => c.unreadCount > 0).length}
-                    </span>
-                  )}
-                </button>
-              ))}
+            <div className="flex gap-1.5 flex-wrap">
+              {(["all", "people", "groups", "unread"] as const).map((f) => {
+                const label = f === "all" ? "الكل" : f === "people" ? "أشخاص" : f === "groups" ? "مجموعات" : "غير مقروء";
+                const count = f === "people" ? conversations.filter(c => !c.isGroup).length
+                  : f === "groups" ? conversations.filter(c => c.isGroup).length
+                  : f === "unread" ? conversations.filter(c => c.unreadCount > 0).length
+                  : 0;
+                return (
+                  <button
+                    key={f}
+                    onClick={() => setFilter(f)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${filter === f ? "bg-primary text-primary-foreground" : "bg-muted/50 hover:bg-accent text-muted-foreground"}`}
+                  >
+                    {label}
+                    {count > 0 && f !== "all" && (
+                      <span className="mr-1 px-1.5 py-0.5 bg-primary-foreground/20 rounded-full text-[10px]">
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -418,8 +556,8 @@ export default function ConversationsPage() {
                 >
                   {/* Avatar with initials */}
                   <div className="relative flex-shrink-0">
-                    <div className={`w-12 h-12 rounded-full bg-gradient-to-br ${getAvatarColor(conv.name)} flex items-center justify-center text-white font-bold text-sm shadow-lg`}>
-                      {getInitials(conv.name)}
+                    <div className={`w-12 h-12 rounded-full bg-gradient-to-br ${conv.isGroup ? "from-blue-500 to-indigo-600" : getAvatarColor(conv.name)} flex items-center justify-center text-white font-bold text-sm shadow-lg`}>
+                      {conv.isGroup ? <Users className="w-5 h-5" /> : getInitials(conv.name)}
                     </div>
                     {conv.platform === "whatsapp" && (
                       <div className="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 bg-green-500 rounded-full flex items-center justify-center ring-2 ring-card">
@@ -432,6 +570,7 @@ export default function ConversationsPage() {
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold truncate text-sm">{conv.name}</span>
+                      {conv.isGroup && <span className="text-[10px] bg-blue-500/20 text-blue-400 px-1.5 py-0.5 rounded flex-shrink-0 flex items-center gap-0.5"><Users className="w-3 h-3" />مجموعة</span>}
                       <span className="text-[11px] text-muted-foreground flex-shrink-0">
                         {formatDistanceToNow(conv.lastMessageTime, { addSuffix: true, locale: ar })}
                       </span>
@@ -479,13 +618,21 @@ export default function ConversationsPage() {
                   <button onClick={handleBackToList} className="md:hidden p-2 -mr-2 hover:bg-accent rounded-lg">
                     <ArrowRight className="w-5 h-5" />
                   </button>
-                  <div className={`w-10 h-10 rounded-full bg-gradient-to-br ${getAvatarColor(selectedConversation.name)} flex items-center justify-center text-white font-bold text-sm shadow`}>
-                    {getInitials(selectedConversation.name)}
+                  <div className={`w-10 h-10 rounded-full bg-gradient-to-br ${selectedConversation.isGroup ? "from-blue-500 to-indigo-600" : getAvatarColor(selectedConversation.name)} flex items-center justify-center text-white font-bold text-sm shadow`}>
+                    {selectedConversation.isGroup ? <Users className="w-5 h-5" /> : getInitials(selectedConversation.name)}
                   </div>
                   <div>
-                    <h3 className="font-semibold text-sm">{selectedConversation.name}</h3>
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-semibold text-sm">{selectedConversation.name}</h3>
+                      {selectedConversation.isGroup && <span className="text-[10px] bg-blue-500/20 text-blue-400 px-1.5 py-0.5 rounded flex items-center gap-0.5"><Users className="w-3 h-3" />مجموعة</span>}
+                    </div>
                     <p className="text-[11px] text-muted-foreground" dir="ltr">
-                      {selectedConversation.phone}
+                      {selectedConversation.isGroup ? (
+                        <>
+                          {selectedConversation.groupName || selectedConversation.name}
+                          {groupMemberCount > 0 && <span className="mr-2">· {groupMemberCount} عضو</span>}
+                        </>
+                      ) : selectedConversation.phone}
                       {selectedConversation.lastActivity && (
                         <span className="mr-2 text-muted-foreground/60">
                           · آخر نشاط {formatDistanceToNow(new Date(selectedConversation.lastActivity), { addSuffix: true, locale: ar })}
@@ -590,7 +737,7 @@ export default function ConversationsPage() {
               </AnimatePresence>
 
               {/* ── Messages ── */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              <div ref={messagesContainerRef} onScroll={handleScroll} className="flex-1 overflow-y-auto p-4 space-y-0 relative">
                 {messages.length === 0 && (
                   <div className="flex items-center justify-center h-full text-muted-foreground">
                     <div className="text-center space-y-2">
@@ -599,58 +746,110 @@ export default function ConversationsPage() {
                     </div>
                   </div>
                 )}
-                <AnimatePresence>
-                  {messages.map((msg) => (
-                    <motion.div
-                      key={msg.id}
-                      id={`msg-${msg.id}`}
-                      initial={{ opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className={`flex ${msg.isOutgoing ? "justify-start" : "justify-end"} ${highlightedMsgId === msg.id ? "ring-2 ring-primary/50 rounded-2xl" : ""}`}
-                    >
-                      <div className={`max-w-[75%] relative group ${
-                        msg.isOutgoing
-                          ? msg.isAiResponse
-                            ? "bg-violet-600/90 text-white rounded-2xl rounded-tr-sm"
-                            : "bg-primary text-primary-foreground rounded-2xl rounded-tr-sm"
-                          : "bg-muted rounded-2xl rounded-tl-sm"
-                      } px-4 py-2.5`}>
-                        {/* AI badge */}
-                        {msg.isAiResponse && (
-                          <div className="flex items-center gap-1 mb-1 opacity-80">
-                            <Bot className="w-3 h-3" />
-                            <span className="text-[10px] font-medium">رد البوت التلقائي</span>
-                          </div>
-                        )}
 
-                        <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                {messages.map((msg, idx) => {
+                  const prevMsg = idx > 0 ? messages[idx - 1] : null;
+                  const showDateSep = !prevMsg || !isSameDay(prevMsg.timestamp, msg.timestamp);
+                  const isGroupChat = selectedConversation?.isGroup;
 
-                        <div className={`flex items-center gap-1 mt-1.5 text-[11px] ${msg.isOutgoing ? "text-white/50" : "text-muted-foreground"}`}>
-                          <span>{msg.timestamp.toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}</span>
-                          {msg.isOutgoing && (
-                            msg.status === "read" ? <CheckCheck className="w-3.5 h-3.5 text-blue-300" />
-                            : msg.status === "delivered" ? <CheckCheck className="w-3.5 h-3.5" />
-                            : msg.status === "sent" ? <Check className="w-3.5 h-3.5" />
-                            : null
-                          )}
+                  // Group consecutive messages from same sender (within 5 minutes)
+                  const isGroupedWithPrev = !showDateSep && prevMsg &&
+                    prevMsg.isOutgoing === msg.isOutgoing &&
+                    !msg.isAiResponse && !prevMsg.isAiResponse &&
+                    (msg.isOutgoing || prevMsg.senderName === msg.senderName) &&
+                    (msg.timestamp.getTime() - prevMsg.timestamp.getTime() < 5 * 60 * 1000);
+
+                  const showSenderInfo = isGroupChat && !msg.isOutgoing && !msg.isAiResponse && msg.senderName && !isGroupedWithPrev;
+
+                  return (
+                    <Fragment key={msg.id}>
+                      {/* Date separator */}
+                      {showDateSep && (
+                        <div className="flex items-center gap-3 my-4 first:mt-0">
+                          <div className="flex-1 h-px bg-border/50" />
+                          <span className="text-[11px] text-muted-foreground font-medium px-3 py-1 rounded-full bg-muted/50 border border-border/50 select-none">
+                            {getDateLabel(msg.timestamp)}
+                          </span>
+                          <div className="flex-1 h-px bg-border/50" />
                         </div>
+                      )}
 
-                        {/* Failed message: retry button */}
-                        {msg.status === "failed" && (
-                          <div className="mt-2 pt-2 border-t border-red-400/30">
-                            <button
-                              onClick={() => handleRetry(msg)}
-                              className="flex items-center gap-1.5 text-xs text-red-300 hover:text-white transition-colors"
-                            >
-                              <RefreshCw className="w-3 h-3" />
-                              <span>فشل الإرسال — اضغط لإعادة المحاولة</span>
-                            </button>
+                      <motion.div
+                        id={`msg-${msg.id}`}
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.15 }}
+                        className={`flex items-end gap-2 ${msg.isOutgoing ? "justify-start" : "justify-end"} ${isGroupedWithPrev ? "mt-1.5" : showDateSep ? "mt-2" : "mt-5"} ${highlightedMsgId === msg.id ? "ring-2 ring-primary/50 rounded-2xl" : ""} group/msg relative`}
+                      >
+                        {/* Mini avatar for group incoming messages */}
+                        {isGroupChat && !msg.isOutgoing && !msg.isAiResponse && (
+                          <div className={`w-7 h-7 flex-shrink-0 ${isGroupedWithPrev ? "invisible" : ""}`}>
+                            <div className={`w-7 h-7 rounded-full bg-gradient-to-br ${getAvatarColor(msg.senderName || "?")} flex items-center justify-center text-white text-[10px] font-bold shadow-sm`}>
+                              {getInitials(msg.senderName || "?")}
+                            </div>
                           </div>
                         )}
-                      </div>
-                    </motion.div>
-                  ))}
-                </AnimatePresence>
+
+                        <div className={`max-w-[70%] relative ${
+                          msg.isOutgoing
+                            ? msg.isAiResponse
+                              ? `bg-violet-600/90 text-white ${isGroupedWithPrev ? "rounded-2xl" : "rounded-2xl rounded-tr-sm"}`
+                              : `bg-primary text-primary-foreground ${isGroupedWithPrev ? "rounded-2xl" : "rounded-2xl rounded-tr-sm"}`
+                            : `bg-muted ${isGroupedWithPrev ? "rounded-2xl" : "rounded-2xl rounded-tl-sm"}`
+                        } px-4 py-2.5`}>
+                          {/* Sender name with unique color for group messages */}
+                          {showSenderInfo && (
+                            <p className={`text-[11px] font-semibold mb-1 ${getSenderColor(msg.senderName!)}`}>
+                              {msg.senderName}
+                            </p>
+                          )}
+
+                          {/* AI badge */}
+                          {msg.isAiResponse && (
+                            <div className="flex items-center gap-1 mb-1 opacity-80">
+                              <Bot className="w-3 h-3" />
+                              <span className="text-[10px] font-medium">رد البوت التلقائي</span>
+                            </div>
+                          )}
+
+                          <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+
+                          <div className={`flex items-center gap-1 mt-1.5 text-[11px] ${msg.isOutgoing ? "text-white/50" : "text-muted-foreground"}`}>
+                            <span>{msg.timestamp.toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}</span>
+                            {msg.isOutgoing && (
+                              msg.status === "read" ? <CheckCheck className="w-3.5 h-3.5 text-blue-300" />
+                              : msg.status === "delivered" ? <CheckCheck className="w-3.5 h-3.5" />
+                              : msg.status === "sent" ? <Check className="w-3.5 h-3.5" />
+                              : null
+                            )}
+                          </div>
+
+                          {/* Failed message: retry button */}
+                          {msg.status === "failed" && (
+                            <div className="mt-2 pt-2 border-t border-red-400/30">
+                              <button
+                                onClick={() => handleRetry(msg)}
+                                className="flex items-center gap-1.5 text-xs text-red-300 hover:text-white transition-colors"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                <span>فشل الإرسال — اضغط لإعادة المحاولة</span>
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Reply button on hover */}
+                          <button
+                            onClick={() => { setReplyTo(msg); inputRef.current?.focus(); }}
+                            className="absolute -top-3 left-2 opacity-0 group-hover/msg:opacity-100 p-1.5 bg-card border border-border rounded-full shadow-sm hover:bg-accent transition-all z-10"
+                            title="رد"
+                          >
+                            <Reply className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </motion.div>
+                    </Fragment>
+                  );
+                })}
 
                 {/* Typing indicator */}
                 <AnimatePresence>
@@ -659,7 +858,7 @@ export default function ConversationsPage() {
                       initial={{ opacity: 0, y: 5 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, y: 5 }}
-                      className="flex justify-start"
+                      className="flex justify-start mt-3"
                     >
                       <div className="bg-primary/20 text-primary rounded-2xl rounded-tr-sm px-4 py-2.5 flex items-center gap-2">
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -670,7 +869,47 @@ export default function ConversationsPage() {
                 </AnimatePresence>
 
                 <div ref={messagesEndRef} />
+
+                {/* Scroll to bottom floating button */}
+                {showScrollBtn && (
+                  <button
+                    onClick={scrollToBottom}
+                    className="sticky bottom-2 mx-auto block p-2.5 bg-card/90 backdrop-blur border border-border rounded-full shadow-lg hover:bg-accent transition-all z-20"
+                  >
+                    <ChevronDown className="w-5 h-5" />
+                    {newMsgCount > 0 && (
+                      <span className="absolute -top-2 -right-2 w-5 h-5 bg-primary rounded-full flex items-center justify-center text-[10px] font-bold text-primary-foreground">
+                        {newMsgCount}
+                      </span>
+                    )}
+                  </button>
+                )}
               </div>
+
+              {/* ── Reply Preview ── */}
+              <AnimatePresence>
+                {replyTo && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: "auto", opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    className="border-t border-border overflow-hidden"
+                  >
+                    <div className="px-4 py-2.5 flex items-center gap-3 bg-muted/30">
+                      <div className="w-1 h-10 bg-primary rounded-full flex-shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <p className={`text-[11px] font-semibold ${replyTo.isOutgoing ? "text-primary" : getSenderColor(replyTo.senderName || selectedConversation?.name || "")}`}>
+                          {replyTo.isOutgoing ? (replyTo.isAiResponse ? "🤖 البوت" : "أنت") : (replyTo.senderName || selectedConversation?.name)}
+                        </p>
+                        <p className="text-xs text-muted-foreground truncate">{replyTo.content}</p>
+                      </div>
+                      <button onClick={() => setReplyTo(null)} className="p-1.5 hover:bg-accent rounded-lg flex-shrink-0">
+                        <X className="w-4 h-4 text-muted-foreground" />
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
               {/* ── Quick Replies Bar ── */}
               <AnimatePresence>

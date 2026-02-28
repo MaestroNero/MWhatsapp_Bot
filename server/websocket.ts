@@ -224,6 +224,22 @@ class WebSocketManager {
         data,
       });
     });
+
+    // Broadcast progress
+    wsEvents.on("broadcast:progress", (data) => {
+      this.broadcast("global", {
+        type: "broadcast:progress",
+        data,
+      });
+    });
+
+    // Generic data change event (contacts, rules, templates, settings, etc.)
+    wsEvents.on("data:changed", (data) => {
+      this.broadcast("global", {
+        type: "data:changed",
+        data,
+      });
+    });
   }
 
   /**
@@ -320,4 +336,8 @@ export function emitNotification(title: string, message: string, type: "info" | 
 
 export function emitStatsUpdate(stats: any): void {
   wsEvents.emit("stats:update", stats);
+}
+
+export function emitDataChanged(entity: string, action: "created" | "updated" | "deleted" = "updated"): void {
+  wsEvents.emit("data:changed", { entity, action, timestamp: Date.now() });
 }

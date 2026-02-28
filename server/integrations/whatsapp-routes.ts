@@ -6,6 +6,10 @@
 import { Router, Request, Response } from "express";
 import { whatsappService, WhatsAppMessage } from "./whatsapp";
 import { storage } from "../storage";
+import { wsEvents } from "../websocket";
+
+// Active broadcast tracking for abort support
+let activeBroadcast: { aborted: boolean; paused: boolean; id: string } | null = null;
 
 const router = Router();
 
@@ -175,6 +179,11 @@ router.post("/send", async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: "Missing 'to' or 'message'" });
     }
 
+    // Block sending to status@broadcast — would create a WhatsApp Status instead of a DM
+    if (to === "status@broadcast" || to?.includes("@broadcast") || to?.includes("@lid")) {
+      return res.status(400).json({ success: false, error: "لا يمكن إرسال رسالة إلى الحالة/Status" });
+    }
+
     const result = await whatsappService.sendMessage({
       to,
       message,
@@ -182,6 +191,66 @@ router.post("/send", async (req: Request, res: Response) => {
       mediaType,
       caption,
     });
+
+    // Save outgoing message to database
+    if (result) {
+      try {
+        const { storage } = await import("../storage");
+        const senderPhone = to.replace("@c.us", "").replace("@g.us", "");
+        const isGroup = to.includes("@g.us");
+        const savedMsg = await storage.createMessage({
+          messageId: `out-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          webhookId: "manual",
+          senderName: "أنت",
+          senderPhone,
+          senderPlatform: "whatsapp",
+          content: message,
+          messageType: mediaUrl ? (mediaType || "media") : "text",
+          status: "sent",
+          responseMethod: "manual",
+          direction: "outbound",
+          isGroup,
+        });
+
+        // Update contact lastMessageAt so conversation sort stays fresh
+        try {
+          const contact = await storage.getContactByPhone(senderPhone);
+          if (contact) {
+            await storage.incrementContactMessages(contact.id);
+          } else if (!isGroup) {
+            // Create contact for private outbound if doesn't exist yet
+            await storage.createContact({
+              phone: senderPhone,
+              name: null,
+              platform: "whatsapp",
+              totalMessages: 1,
+              lastMessageAt: new Date() as any,
+            });
+          }
+        } catch (contactErr) {
+          // Non-critical
+        }
+
+        // Emit via WebSocket so other tabs see it in real-time
+        if (savedMsg) {
+          const { emitNewMessage } = await import("../websocket");
+          emitNewMessage({
+            id: savedMsg.id,
+            messageId: savedMsg.messageId,
+            senderName: "أنت",
+            senderPhone: savedMsg.senderPhone || senderPhone,
+            content: message,
+            platform: "whatsapp",
+            isGroup,
+            status: "sent",
+            direction: "outbound",
+            createdAt: new Date().toISOString(),
+          });
+        }
+      } catch (e) {
+        console.error("[WhatsApp] Failed to save outgoing message:", e);
+      }
+    }
 
     res.json({ success: result });
   } catch (error: any) {
@@ -257,11 +326,20 @@ router.get("/groups", async (req: Request, res: Response) => {
  */
 router.post("/broadcast", async (req: Request, res: Response) => {
   try {
-    const { contacts, message, mediaUrl } = req.body;
+    const { contacts, message, mediaUrl, delayBetweenMessages } = req.body;
 
     if (!contacts || !Array.isArray(contacts) || !message) {
       return res.status(400).json({ success: false, error: "Missing 'contacts' array or 'message'" });
     }
+
+    // Use user-specified delay or default to 3 seconds
+    const delay = typeof delayBetweenMessages === "number" && delayBetweenMessages > 0
+      ? delayBetweenMessages
+      : 3000;
+
+    // Set up broadcast tracking
+    const broadcastId = `bc_${Date.now()}`;
+    activeBroadcast = { aborted: false, paused: false, id: broadcastId };
 
     const results = {
       total: contacts.length,
@@ -270,26 +348,137 @@ router.post("/broadcast", async (req: Request, res: Response) => {
       errors: [] as string[],
     };
 
-    for (const contact of contacts) {
+    // Load all contacts from DB for variable substitution
+    const allContacts = await storage.getContacts();
+    const contactMap = new Map<string, any>();
+    for (const c of allContacts) {
+      contactMap.set(c.phone, c);
+    }
+
+    // Emit broadcast start
+    wsEvents.emit("broadcast:progress", {
+      broadcastId,
+      status: "started",
+      total: contacts.length,
+      sent: 0,
+      failed: 0,
+      current: 0,
+    });
+
+    for (let i = 0; i < contacts.length; i++) {
+      const contact = contacts[i];
+
+      // Check if broadcast was aborted
+      if (activeBroadcast?.aborted) {
+        wsEvents.emit("broadcast:progress", {
+          broadcastId,
+          status: "aborted",
+          total: contacts.length,
+          sent: results.sent,
+          failed: results.failed,
+          current: i,
+        });
+        break;
+      }
+
+      // Wait while paused
+      while (activeBroadcast?.paused && !activeBroadcast?.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      if (activeBroadcast?.aborted) break;
+
       try {
+        // Variable substitution
+        const contactInfo = contactMap.get(contact);
+        let personalizedMessage = message
+          .replace(/\{\{name\}\}/g, contactInfo?.name || contact)
+          .replace(/\{\{phone\}\}/g, contact);
+
         await whatsappService.sendMessage({
           to: contact,
-          message,
+          message: personalizedMessage,
           mediaUrl,
         });
         results.sent++;
-
-        // Add delay to avoid rate limiting
-        await new Promise((resolve) => setTimeout(resolve, 1000));
       } catch (error: any) {
         results.failed++;
         results.errors.push(`${contact}: ${error.message}`);
       }
+
+      // Emit progress
+      wsEvents.emit("broadcast:progress", {
+        broadcastId,
+        status: "sending",
+        total: contacts.length,
+        sent: results.sent,
+        failed: results.failed,
+        current: i + 1,
+        currentContact: contact,
+      });
+
+      // Add user-specified delay between messages
+      if (i < contacts.length - 1 && !activeBroadcast?.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
     }
 
-    res.json({ success: true, results });
+    // Emit completion
+    wsEvents.emit("broadcast:progress", {
+      broadcastId,
+      status: activeBroadcast?.aborted ? "aborted" : "completed",
+      total: contacts.length,
+      sent: results.sent,
+      failed: results.failed,
+      current: contacts.length,
+    });
+
+    activeBroadcast = null;
+    res.json({ success: true, results, broadcastId });
   } catch (error: any) {
+    activeBroadcast = null;
     res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * POST /api/whatsapp/broadcast/pause
+ * Pause active broadcast
+ */
+router.post("/broadcast/pause", (req: Request, res: Response) => {
+  if (activeBroadcast) {
+    activeBroadcast.paused = true;
+    wsEvents.emit("broadcast:progress", { broadcastId: activeBroadcast.id, status: "paused" });
+    res.json({ success: true, message: "Broadcast paused" });
+  } else {
+    res.json({ success: false, message: "No active broadcast" });
+  }
+});
+
+/**
+ * POST /api/whatsapp/broadcast/resume
+ * Resume paused broadcast
+ */
+router.post("/broadcast/resume", (req: Request, res: Response) => {
+  if (activeBroadcast) {
+    activeBroadcast.paused = false;
+    wsEvents.emit("broadcast:progress", { broadcastId: activeBroadcast.id, status: "resumed" });
+    res.json({ success: true, message: "Broadcast resumed" });
+  } else {
+    res.json({ success: false, message: "No active broadcast" });
+  }
+});
+
+/**
+ * POST /api/whatsapp/broadcast/abort
+ * Abort active broadcast
+ */
+router.post("/broadcast/abort", (req: Request, res: Response) => {
+  if (activeBroadcast) {
+    activeBroadcast.aborted = true;
+    activeBroadcast.paused = false;
+    res.json({ success: true, message: "Broadcast abort requested" });
+  } else {
+    res.json({ success: false, message: "No active broadcast" });
   }
 });
 
@@ -307,8 +496,8 @@ export function setupWhatsAppHandler(processMessage: (msg: WhatsAppMessage) => P
       // Process message and get response
       const response = await processMessage(msg);
 
-      // Send response if any
-      if (response) {
+      // Send response if any — but NEVER to status@broadcast or @lid
+      if (response && msg.from !== "status@broadcast" && !msg.from?.includes("@broadcast") && !msg.from?.includes("@lid")) {
         await whatsappService.sendMessage({
           to: msg.from,
           message: response,

@@ -36,14 +36,13 @@ export default function TemplatesPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const data = {
-      ...form,
-      // Keep variables as string (comma-separated)
-      variables: form.variables || "",
-    };
     if (editing) {
-      await update.mutateAsync({ id: editing.id, data });
+      // Strip non-updatable fields before sending
+      const { id, createdAt, updatedAt, usageCount, ...rest } = form as any;
+      const updateData = { ...rest, variables: rest.variables || "" };
+      await update.mutateAsync({ id: editing.id, data: updateData });
     } else {
+      const data = { ...form, variables: form.variables || "" };
       await create.mutateAsync(data);
     }
     setShowModal(false);

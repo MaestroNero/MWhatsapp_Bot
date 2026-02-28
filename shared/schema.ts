@@ -51,6 +51,7 @@ export const messages = mysqlTable("messages", {
   conversationId: varchar("conversation_id", { length: 100 }),
   isGroup: boolean("is_group").notNull().default(false),
   groupName: varchar("group_name", { length: 255 }),
+  direction: varchar("direction", { length: 10 }).notNull().default("inbound"),
   metadata: json("metadata"),
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [
@@ -355,10 +356,10 @@ export const updateKeywordRuleSchema = z.object({
   name: z.string().min(1).max(100).optional(),
   isActive: z.boolean().optional(),
   priority: z.number().int().min(0).max(1000).optional(),
-  matchType: z.enum(["contains", "exact", "starts_with", "ends_with", "regex"]).optional(),
+  matchType: z.enum(["contains", "exact", "starts_with", "ends_with", "regex", "contains_number", "contains_link", "contains_phone", "contains_email"]).optional(),
   matchValue: z.string().min(1).optional(),
   caseSensitive: z.boolean().optional(),
-  action: z.enum(["reply_text", "reply_template", "forward_ai", "ignore", "block"]).optional(),
+  action: z.enum(["reply_text", "reply_template", "forward_ai", "ignore", "block", "escalate"]).optional(),
   responseText: z.string().nullable().optional(),
   templateId: z.number().int().nullable().optional(),
   platform: z.string().max(30).nullable().optional(),
@@ -450,20 +451,20 @@ export const testRuleSchema = z.object({
 }).strict();
 
 export const scheduleMessageSchema = z.object({
-  contactId: z.number().int().optional(),
+  contactId: z.preprocess((v) => (typeof v === "string" && v ? Number(v) : v), z.number().int().optional()),
   phone: z.string().max(30).optional(),
-  groupId: z.string().max(100).optional(),
+  groupId: z.preprocess((v) => (typeof v === "number" ? String(v) : v), z.string().max(100).optional()),
   content: z.string().min(1).max(10000),
-  scheduledAt: z.string().datetime(),
-  priority: z.number().int().min(0).max(10).optional().default(0),
+  scheduledAt: z.string().min(1, "وقت الإرسال مطلوب"),
+  priority: z.preprocess((v) => (typeof v === "string" ? Number(v) : v), z.number().int().min(0).max(10).optional().default(0)),
 }).strict();
 
 export const scheduleBroadcastSchema = z.object({
-  contactIds: z.array(z.number().int()).optional(),
-  groupIds: z.array(z.string()).optional(),
+  contactIds: z.array(z.preprocess((v) => (typeof v === "string" ? Number(v) : v), z.number().int())).optional(),
+  groupIds: z.array(z.preprocess((v) => (typeof v === "number" ? String(v) : v), z.string())).optional(),
   content: z.string().min(1).max(10000),
-  scheduledAt: z.string().datetime(),
-  priority: z.number().int().min(0).max(10).optional().default(0),
+  scheduledAt: z.string().min(1, "وقت الإرسال مطلوب"),
+  priority: z.preprocess((v) => (typeof v === "string" ? Number(v) : v), z.number().int().min(0).max(10).optional().default(0)),
   delayBetweenMessages: z.number().int().min(500).max(60000).optional().default(3000),
 }).strict();
 

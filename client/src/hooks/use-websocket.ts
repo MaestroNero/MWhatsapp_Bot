@@ -3,7 +3,7 @@
  * Handles live message updates, notifications, and query cache invalidation
  */
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useToast } from "./use-toast";
 import { useQueryClient, QueryClient } from "@tanstack/react-query";
 
@@ -104,22 +104,30 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
   const [lastMessage, setLastMessage] = useState<WSMessage | null>(null);
   const { toast } = useToast();
 
+  // Store callbacks in refs to avoid re-running the effect on every render
+  const onMessageRef = useRef(onMessage);
+  const onConnectRef = useRef(onConnect);
+  const onDisconnectRef = useRef(onDisconnect);
+  useEffect(() => { onMessageRef.current = onMessage; }, [onMessage]);
+  useEffect(() => { onConnectRef.current = onConnect; }, [onConnect]);
+  useEffect(() => { onDisconnectRef.current = onDisconnect; }, [onDisconnect]);
+
   useEffect(() => {
-    // Register message listener
+    // Register message listener (uses refs so this effect only runs once)
     const messageHandler = (msg: WSMessage) => {
       setLastMessage(msg);
-      onMessage?.(msg);
+      onMessageRef.current?.(msg);
     };
     globalListeners.add(messageHandler);
 
     // Register connect/disconnect listeners
     const connectHandler = () => {
       setIsConnected(true);
-      onConnect?.();
+      onConnectRef.current?.();
     };
     const disconnectHandler = () => {
       setIsConnected(false);
-      onDisconnect?.();
+      onDisconnectRef.current?.();
     };
     globalConnectListeners.add(connectHandler);
     globalDisconnectListeners.add(disconnectHandler);
@@ -137,7 +145,8 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
       globalConnectListeners.delete(connectHandler);
       globalDisconnectListeners.delete(disconnectHandler);
     };
-  }, [autoConnect, onMessage, onConnect, onDisconnect, reconnectAttempts, reconnectInterval, toast]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoConnect]); // Only re-run when autoConnect changes, callbacks tracked via refs
 
   const send = useCallback((message: WSMessage) => {
     if (globalWs?.readyState === WebSocket.OPEN) {
@@ -196,10 +205,17 @@ export function useRealtimeSync() {
     onMessage: (msg) => {
       switch (msg.type) {
         case "message:new":
-          // Invalidate messages and conversations data
+          // Invalidate ALL data queries that depend on messages/contacts
           queryClient.invalidateQueries({ queryKey: ["messages"] });
           queryClient.invalidateQueries({ queryKey: ["message-stats"] });
           queryClient.invalidateQueries({ queryKey: ["contacts"] });
+          queryClient.invalidateQueries({ queryKey: ["analytics-overview"] });
+          queryClient.invalidateQueries({ queryKey: ["analytics-timeline"] });
+          queryClient.invalidateQueries({ queryKey: ["analytics-heatmap"] });
+          queryClient.invalidateQueries({ queryKey: ["analytics-top-contacts"] });
+          queryClient.invalidateQueries({ queryKey: ["rules"] });
+          queryClient.invalidateQueries({ queryKey: ["queue-jobs"] });
+          queryClient.invalidateQueries({ queryKey: ["queue-stats"] });
           
           // Show notification for new incoming messages
           if (msg.data?.senderName) {
@@ -218,6 +234,8 @@ export function useRealtimeSync() {
 
         case "stats:update":
           queryClient.invalidateQueries({ queryKey: ["message-stats"] });
+          queryClient.invalidateQueries({ queryKey: ["analytics-overview"] });
+          queryClient.invalidateQueries({ queryKey: ["analytics-timeline"] });
           break;
 
         case "violation:new":
@@ -244,6 +262,35 @@ export function useRealtimeSync() {
               variant: msg.data.type === "error" ? "destructive" : "default",
             });
           }
+          break;
+
+        case "broadcast:progress":
+          queryClient.invalidateQueries({ queryKey: ["contacts"] });
+          queryClient.invalidateQueries({ queryKey: ["messages"] });
+          // Show notification only on completion
+          if (msg.data?.status === "completed") {
+            toast({
+              title: "اكتمل البث الجماعي",
+              description: `تم إرسال ${msg.data.sent} من ${msg.data.total} رسالة`,
+            });
+          } else if (msg.data?.status === "aborted") {
+            toast({
+              title: "تم إلغاء البث الجماعي",
+              description: `أُرسلت ${msg.data.sent} رسالة قبل الإلغاء`,
+              variant: "destructive",
+            });
+          }
+          break;
+
+        case "data:changed":
+          // Generic data change — invalidate entity-specific queries
+          if (msg.data?.entity) {
+            queryClient.invalidateQueries({ queryKey: [msg.data.entity] });
+          }
+          // Always refresh contacts and messages as they affect multiple views
+          queryClient.invalidateQueries({ queryKey: ["contacts"] });
+          queryClient.invalidateQueries({ queryKey: ["messages"] });
+          queryClient.invalidateQueries({ queryKey: ["message-stats"] });
           break;
       }
     },

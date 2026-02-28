@@ -61,7 +61,9 @@ export default function RulesPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (editing) {
-      await update.mutateAsync({ id: editing.id, data: form });
+      // Strip non-updatable fields before sending
+      const { id, createdAt, updatedAt, hitCount, ...updateData } = form as any;
+      await update.mutateAsync({ id: editing.id, data: updateData });
     } else {
       await create.mutateAsync(form);
     }

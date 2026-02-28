@@ -45,20 +45,25 @@ export default function ScheduledMessagesPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     
+    // Convert datetime-local value to ISO 8601 string
+    const isoScheduledAt = formData.scheduledAt
+      ? new Date(formData.scheduledAt).toISOString()
+      : "";
+    
     try {
       if (formType === "message") {
         await scheduleMessage.mutateAsync({
-          contactId: formData.contactId,
+          contactId: formData.contactId ? Number(formData.contactId) : undefined,
           content: formData.content,
-          scheduledAt: formData.scheduledAt,
+          scheduledAt: isoScheduledAt,
           priority: formData.priority,
         });
         toast({ title: "تم جدولة الرسالة بنجاح" });
       } else {
         await scheduleBroadcast.mutateAsync({
-          groupIds: [formData.groupId],
+          groupIds: formData.groupId ? [formData.groupId] : [],
           content: formData.content,
-          scheduledAt: formData.scheduledAt,
+          scheduledAt: isoScheduledAt,
           priority: formData.priority,
         });
         toast({ title: "تم جدولة البث بنجاح" });
