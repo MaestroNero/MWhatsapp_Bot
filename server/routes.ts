@@ -1018,82 +1018,18 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     // Setup WhatsApp message handler to process incoming messages
     setupWhatsAppHandler(async (msg) => {
       try {
-        console.log(`[WhatsApp Handler] ========== NEW MESSAGE ==========`);
-        console.log(`[WhatsApp Handler] From: ${msg.senderName} (${msg.from})`);
-        console.log(`[WhatsApp Handler] Content: "${msg.body}"`);
-        console.log(`[WhatsApp Handler] IsGroup: ${msg.isGroup}`);
-        console.log(`[WhatsApp Handler] Timestamp: ${new Date(msg.timestamp).toISOString()}`);
+        console.log(`[WhatsApp] 📩 ${msg.senderName} (${msg.from}): "${msg.body.substring(0, 80)}"${msg.isGroup ? ` [Group: ${msg.groupName}]` : ""}`);
         
         // Get bot settings
         const botSettings = await storage.getBotSettings();
-        console.log(`[WhatsApp Handler] Bot active: ${botSettings.isActive}`);
-        
-        // Check if bot is active
-        if (!botSettings.isActive) {
-          console.log("[WhatsApp Handler] ❌ Bot is disabled");
-          return null;
-        }
-        
-        // Check message age (ignore old messages)
-        const messageAge = (Date.now() - msg.timestamp) / 1000;
-        console.log(`[WhatsApp Handler] Message age: ${messageAge}s (max: ${botSettings.maxMessageAge}s)`);
-        if (!botSettings.replyToOldMessages && messageAge > botSettings.maxMessageAge) {
-          console.log(`[WhatsApp Handler] ❌ Message too old`);
-          return null;
-        }
-        
-        // Check group/private settings
-        if (msg.isGroup && !botSettings.replyToGroups) {
-          console.log("[WhatsApp Handler] ❌ Group messages disabled");
-          return null;
-        }
-        
-        if (!msg.isGroup && !botSettings.replyToPrivate) {
-          console.log("[WhatsApp Handler] ❌ Private messages disabled");
-          return null;
-        }
-        
-        // Check allowed groups
-        if (msg.isGroup && botSettings.allowedGroups) {
-          const allowedGroupIds = botSettings.allowedGroups.split(",").map(s => s.trim()).filter(Boolean);
-          if (allowedGroupIds.length > 0 && !allowedGroupIds.includes(msg.groupId || "")) {
-            console.log(`[WhatsApp Handler] Group ${msg.groupId} not in allowed list`);
-            return null;
-          }
-        }
         
         // Extract phone number
         const senderPhone = msg.from.replace("@c.us", "").replace("@g.us", "");
         
-        // Forward to Telegram if keyword matches
-        try {
-          await telegramBot.forwardMessage({
-            messageId: msg.id,
-            senderPhone,
-            senderName: msg.senderName || "Unknown",
-            messageContent: msg.body,
-            isGroup: msg.isGroup,
-            groupName: msg.groupName,
-          });
-        } catch (telegramError) {
-          console.error("[WhatsApp Handler] Telegram forward error:", telegramError);
-        }
-        
-        // Check if contact is blocked
+        // ===== ALWAYS: Create/update contact & save message =====
         const contact = await storage.getContactByPhone(senderPhone);
-        if (botSettings.ignoreBlockedContacts && contact?.isBlocked) {
-          console.log(`[WhatsApp Handler] Contact ${senderPhone} is blocked`);
-          return null;
-        }
-        
-        // Check if only replying to new contacts
         const isNewContact = !contact;
-        if (botSettings.replyToNewContactsOnly && !isNewContact) {
-          console.log("[WhatsApp Handler] Only replying to new contacts");
-          return null;
-        }
         
-        // Auto-create or update contact
         if (isNewContact) {
           await storage.createContact({
             phone: senderPhone,
@@ -1110,22 +1046,80 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           } as any);
         }
         
-        // Process through keyword engine
-        console.log(`[WhatsApp Handler] Processing through keyword engine...`);
-        const keywordResult = await processKeywordRules(msg.body, msg.isGroup, "whatsapp");
-        console.log(`[WhatsApp Handler] Keyword result: matched=${keywordResult.matched}, action=${keywordResult.action}, response=${keywordResult.response?.substring(0, 50) || 'none'}`);
+        // Forward to Telegram if configured
+        try {
+          await telegramBot.forwardMessage({
+            messageId: msg.id,
+            senderPhone,
+            senderName: msg.senderName || "Unknown",
+            messageContent: msg.body,
+            isGroup: msg.isGroup,
+            groupName: msg.groupName,
+          });
+        } catch (telegramError) {
+          // Silent - telegram may not be configured
+        }
         
+        // ===== Check if bot should respond =====
+        let shouldRespond = true;
+        let skipReason = "";
+        
+        if (!botSettings.isActive) {
+          shouldRespond = false;
+          skipReason = "bot_disabled";
+        }
+        
+        // Check message age
+        const messageAge = (Date.now() - msg.timestamp) / 1000;
+        if (shouldRespond && !botSettings.replyToOldMessages && messageAge > botSettings.maxMessageAge) {
+          shouldRespond = false;
+          skipReason = "old_message";
+        }
+        
+        // Check group/private settings
+        if (shouldRespond && msg.isGroup && !botSettings.replyToGroups) {
+          shouldRespond = false;
+          skipReason = "groups_disabled";
+        }
+        
+        if (shouldRespond && !msg.isGroup && !botSettings.replyToPrivate) {
+          shouldRespond = false;
+          skipReason = "private_disabled";
+        }
+        
+        // Check allowed groups
+        if (shouldRespond && msg.isGroup && botSettings.allowedGroups) {
+          const allowedGroupIds = botSettings.allowedGroups.split(",").map(s => s.trim()).filter(Boolean);
+          if (allowedGroupIds.length > 0 && !allowedGroupIds.includes(msg.groupId || "")) {
+            shouldRespond = false;
+            skipReason = "group_not_allowed";
+          }
+        }
+        
+        // Check blocked
+        if (shouldRespond && botSettings.ignoreBlockedContacts && contact?.isBlocked) {
+          shouldRespond = false;
+          skipReason = "blocked";
+        }
+        
+        // Check new contacts only
+        if (shouldRespond && botSettings.replyToNewContactsOnly && !isNewContact) {
+          shouldRespond = false;
+          skipReason = "existing_contact";
+        }
+        
+        // ===== Process keyword engine =====
         let response: string | null = null;
-        let responseMethod = "keyword";
+        let responseMethod = shouldRespond ? "keyword" : skipReason;
+        
+        const keywordResult = shouldRespond ? await processKeywordRules(msg.body, msg.isGroup, "whatsapp") : { matched: false };
         
         if (keywordResult.matched) {
-          console.log(`[WhatsApp Handler] ✓ Rule matched: ${keywordResult.rule?.name}`);
+          console.log(`[WhatsApp] ✓ Rule: ${keywordResult.rule?.name}`);
           if (keywordResult.action === "ignore" || keywordResult.action === "block") {
-            console.log(`[WhatsApp Handler] Action: ${keywordResult.action}`);
             responseMethod = keywordResult.action;
           } else if (keywordResult.response) {
             response = keywordResult.response;
-            console.log(`[WhatsApp Handler] Response to send: ${response?.substring(0, 50)}...`);
           } else if (keywordResult.action === "forward_ai") {
             // Forward to AI
             try {
@@ -1144,19 +1138,22 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
                 responseMethod = "ai";
               }
             } catch (err) {
-              console.error("[WhatsApp Handler] AI error:", err);
+              console.error("[WhatsApp] AI error:", (err as Error).message);
               const aiConfig = await storage.getAiConfig();
               response = aiConfig.fallbackResponse;
               responseMethod = "ai_fallback";
             }
           }
-        } else if (isNewContact && botSettings.welcomeEnabled && botSettings.welcomeMessage) {
+        } else if (shouldRespond && isNewContact && botSettings.welcomeEnabled && botSettings.welcomeMessage) {
           // Send welcome message for new contacts
           response = botSettings.welcomeMessage;
           responseMethod = "welcome";
+        } else if (!shouldRespond) {
+          // Log why we skipped responding
+          console.log(`[WhatsApp] ⏭️ No response: ${skipReason}`);
         }
         
-        // Save message to database
+        // ALWAYS save message to database (regardless of response)
         if (botSettings.saveConversations) {
           const savedMsg = await storage.createMessage({
             messageId: msg.id,
@@ -1204,7 +1201,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         
         return response;
       } catch (error) {
-        console.error("[WhatsApp Handler] Error:", error);
+        console.error("[WhatsApp] Handler error:", (error as Error).message);
         return null;
       }
     });

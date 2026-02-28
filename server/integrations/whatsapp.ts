@@ -177,26 +177,21 @@ class WhatsAppService extends EventEmitter {
         puppeteer: {
           headless: true,
           executablePath,
-          timeout: 120000,
+          timeout: 180000,
+          protocolTimeout: 180000,
           args: [
             "--no-sandbox",
             "--disable-setuid-sandbox",
             "--disable-dev-shm-usage",
             "--disable-accelerated-2d-canvas",
             "--no-first-run",
-            "--no-zygote",
-            "--single-process",
             "--disable-gpu",
             "--disable-extensions",
             "--disable-default-apps",
             "--disable-background-networking",
-            "--disable-background-timer-throttling",
-            "--disable-backgrounding-occluded-windows",
-            "--disable-renderer-backgrounding",
             "--disable-sync",
             "--disable-translate",
             "--disable-features=TranslateUI,site-per-process",
-            "--disable-ipc-flooding-protection",
             "--no-default-browser-check",
             "--password-store=basic",
             "--use-mock-keychain",
@@ -204,15 +199,10 @@ class WhatsAppService extends EventEmitter {
             "--safebrowsing-disable-auto-update",
             "--disable-component-update",
             "--mute-audio",
-            "--disable-software-rasterizer",
             "--disable-hang-monitor",
-            "--disable-prompt-on-repost",
             "--disable-domain-reliability",
             "--disable-client-side-phishing-detection",
-            "--disable-web-security",
-            "--disable-features=IsolateOrigins",
-            "--disable-site-isolation-trials",
-            "--js-flags=--max-old-space-size=128",
+            "--js-flags=--max-old-space-size=512",
           ],
         },
       });
@@ -388,15 +378,30 @@ class WhatsAppService extends EventEmitter {
       });
 
       // Initialize client
-      console.log("[WhatsApp] Initializing client (this may take 20-40 seconds)...");
+      console.log("[WhatsApp] Initializing client (may take 30-90 seconds without --single-process)...");
       await this.client.initialize();
-      console.log("[WhatsApp] Client initialized successfully");
+      console.log("[WhatsApp] ✅ Client initialized successfully");
       this.isInitializing = false;
-    } catch (error) {
-      console.error("[WhatsApp] Initialization error:", error);
+    } catch (error: any) {
+      console.error("[WhatsApp] ❌ Initialization error:", error?.message || error);
       this.status.connectionState = "disconnected";
       this.isInitializing = false;
       this.prewarmed = false;
+      
+      // Try to clean up the browser on failure
+      try {
+        if (this.client) {
+          await this.client.destroy().catch(() => {});
+          this.client = null;
+        }
+      } catch (e) {}
+      
+      // Kill any leftover chromium processes
+      try {
+        const { execSync } = await import("child_process");
+        execSync(`pkill -f "chromium.*whatsapp-sessions" 2>/dev/null || true`, { timeout: 5000 });
+      } catch (e) {}
+      
       this.emit("error", error);
       throw error;
     }
@@ -540,7 +545,20 @@ class WhatsAppService extends EventEmitter {
     try {
       const { execSync } = await import("child_process");
       execSync(`pkill -f "chromium.*whatsapp-sessions" 2>/dev/null || true`, { timeout: 5000 });
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    } catch (e) {}
+
+    // Clean lock files
+    try {
+      const fs = await import("fs");
+      const path = await import("path");
+      const sessionDir = path.join(this.sessionPath, "session");
+      for (const lockName of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) {
+        const lockFile = path.join(sessionDir, lockName);
+        if (fs.existsSync(lockFile)) {
+          fs.unlinkSync(lockFile);
+        }
+      }
     } catch (e) {}
 
     this.isInitializing = false;
