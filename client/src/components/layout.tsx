@@ -1,8 +1,10 @@
 import { ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { Activity, LayoutDashboard, Send, Webhook } from "lucide-react";
+import { LayoutDashboard, Send, Webhook, Zap, Users, Shield, FileText, Settings, LogOut, ChevronDown, BarChart3, Smartphone, MessageSquareText, GitBranch } from "lucide-react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { useAuth } from "@/lib/auth";
+import { useState } from "react";
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -14,16 +16,28 @@ interface LayoutProps {
 
 export function Layout({ children }: LayoutProps) {
   const [location] = useLocation();
+  const { user, logout, isAdmin } = useAuth();
+  const [showUserMenu, setShowUserMenu] = useState(false);
 
   const navItems = [
-    { href: "/", label: "Dashboard", icon: LayoutDashboard },
-    { href: "/simulator", label: "Simulator", icon: Send },
+    { href: "/", label: "لوحة التحكم", icon: LayoutDashboard },
+    { href: "/analytics", label: "التحليلات", icon: BarChart3 },
+    { href: "/rules", label: "القواعد", icon: Zap },
+    { href: "/templates", label: "القوالب", icon: FileText },
+    { href: "/contacts", label: "جهات الاتصال", icon: Users },
+    { href: "/whatsapp", label: "WhatsApp", icon: Smartphone },
+    { href: "/broadcast", label: "الرسائل الجماعية", icon: MessageSquareText },
+    { href: "/chatbot", label: "بناء المحادثات", icon: GitBranch },
+    { href: "/security", label: "الحماية", icon: Shield },
+    { href: "/simulator", label: "المحاكي", icon: Send },
+    { href: "/logs", label: "السجلات", icon: FileText },
+    { href: "/settings", label: "الإعدادات", icon: Settings },
   ];
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col md:flex-row font-sans">
+    <div className="min-h-screen bg-background text-foreground flex flex-col md:flex-row font-sans" dir="rtl">
       {/* Sidebar */}
-      <aside className="w-full md:w-64 md:border-r border-border bg-card/30 flex flex-col">
+      <aside className="w-full md:w-64 md:border-l border-border bg-card/30 flex flex-col">
         <div className="p-6 flex items-center gap-3 border-b border-border/50">
           <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center border border-primary/20">
             <Webhook className="w-4 h-4 text-primary" />
@@ -31,9 +45,9 @@ export function Layout({ children }: LayoutProps) {
           <span className="font-bold text-lg tracking-tight">NexusFlow</span>
         </div>
         
-        <nav className="flex-1 px-4 py-6 space-y-2">
-          <div className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-4 px-2">
-            Overview
+        <nav className="flex-1 px-4 py-6 space-y-2 overflow-y-auto">
+          <div className="text-xs font-medium text-muted-foreground mb-4 px-2">
+            القائمة الرئيسية
           </div>
           {navItems.map((item) => {
             const isActive = location === item.href;
@@ -49,7 +63,7 @@ export function Layout({ children }: LayoutProps) {
                 )}
               >
                 {isActive && (
-                  <div className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-1/2 bg-primary rounded-r-full" />
+                  <div className="absolute right-0 top-1/2 -translate-y-1/2 w-1 h-1/2 bg-primary rounded-l-full" />
                 )}
                 <item.icon className={cn("w-4 h-4", isActive ? "text-primary" : "text-muted-foreground group-hover:text-foreground")} />
                 {item.label}
@@ -58,11 +72,36 @@ export function Layout({ children }: LayoutProps) {
           })}
         </nav>
 
-        <div className="p-4 m-4 rounded-xl bg-secondary/50 border border-border/50 text-xs text-muted-foreground flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>System Active</span>
+        {/* User Section */}
+        {user && (
+          <div className="p-4 m-4 rounded-xl bg-secondary/50 border border-border/50">
+            <div className="relative">
+              <button onClick={() => setShowUserMenu(!showUserMenu)} className="w-full flex items-center justify-between text-sm">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-full bg-primary/20 flex items-center justify-center text-xs font-medium">
+                    {user.displayName.charAt(0)}
+                  </div>
+                  <div className="text-right">
+                    <div className="font-medium">{user.displayName}</div>
+                    <div className="text-xs text-muted-foreground">{user.role}</div>
+                  </div>
+                </div>
+                <ChevronDown className="w-4 h-4" />
+              </button>
+              {showUserMenu && (
+                <div className="absolute bottom-full mb-2 left-0 right-0 bg-card border border-white/10 rounded-lg overflow-hidden">
+                  <button onClick={logout} className="w-full px-3 py-2 text-sm flex items-center gap-2 hover:bg-white/5 text-red-400">
+                    <LogOut className="w-4 h-4" /> تسجيل خروج
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
+        )}
+
+        <div className="p-4 pt-0 m-4 mt-0 text-xs text-muted-foreground flex items-center gap-2">
+          <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+          <span>النظام نشط</span>
         </div>
       </aside>
 

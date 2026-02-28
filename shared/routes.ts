@@ -2,36 +2,59 @@ import { z } from 'zod';
 import { messages } from './schema';
 
 export const errorSchemas = {
-  validation: z.object({
-    message: z.string(),
-    field: z.string().optional(),
-  }),
-  notFound: z.object({
-    message: z.string(),
-  }),
-  internal: z.object({
-    message: z.string(),
-  }),
+  validation: z.object({ message: z.string(), field: z.string().optional() }),
+  notFound: z.object({ message: z.string() }),
+  internal: z.object({ message: z.string() }),
+  unauthorized: z.object({ message: z.string() }),
 };
 
 export const api = {
+  // --- AUTH ---
+  auth: {
+    login: {
+      method: 'POST' as const,
+      path: '/api/auth/login' as const,
+      input: z.object({ username: z.string().min(1), password: z.string().min(1) }),
+      responses: { 200: z.object({ user: z.any() }), 401: errorSchemas.unauthorized },
+    },
+    logout: {
+      method: 'POST' as const,
+      path: '/api/auth/logout' as const,
+      responses: { 200: z.object({ message: z.string() }) },
+    },
+    me: {
+      method: 'GET' as const,
+      path: '/api/auth/me' as const,
+      responses: { 200: z.any(), 401: errorSchemas.unauthorized },
+    },
+  },
+
+  // --- USERS ---
+  users: {
+    list: { method: 'GET' as const, path: '/api/users' as const },
+    create: { method: 'POST' as const, path: '/api/users' as const },
+    update: { method: 'PATCH' as const, path: '/api/users/:id' as const },
+    delete: { method: 'DELETE' as const, path: '/api/users/:id' as const },
+  },
+
+  // --- MESSAGES ---
   messages: {
     list: {
       method: 'GET' as const,
       path: '/api/messages' as const,
-      responses: {
-        200: z.array(z.custom<typeof messages.$inferSelect>()),
-      },
+      responses: { 200: z.array(z.custom<typeof messages.$inferSelect>()) },
     },
     get: {
       method: 'GET' as const,
       path: '/api/messages/:id' as const,
-      responses: {
-        200: z.custom<typeof messages.$inferSelect>(),
-        404: errorSchemas.notFound,
-      },
+      responses: { 200: z.custom<typeof messages.$inferSelect>(), 404: errorSchemas.notFound },
     },
+    delete: { method: 'DELETE' as const, path: '/api/messages/:id' as const },
+    stats: { method: 'GET' as const, path: '/api/messages/stats' as const },
+    export: { method: 'GET' as const, path: '/api/messages/export' as const },
   },
+
+  // --- WEBHOOK ---
   webhook: {
     receive: {
       method: 'POST' as const,
@@ -39,40 +62,100 @@ export const api = {
       input: z.object({
         webhook_id: z.string(),
         timestamp: z.string(),
-        sender: z.object({
-          id: z.string(),
-          name: z.string().optional(),
-          platform: z.string()
-        }),
-        message: z.object({
-          id: z.string(),
-          content: z.string(),
-          type: z.string()
-        })
+        sender: z.object({ id: z.string(), name: z.string().optional(), phone: z.string().optional(), platform: z.string() }),
+        message: z.object({ id: z.string(), content: z.string(), type: z.string() }),
+        group: z.object({ id: z.string(), name: z.string() }).optional(),
       }),
       responses: {
-        200: z.object({
-          status: z.string(),
-          data: z.object({
-            message_id: z.string(),
-            response: z.object({
-              content: z.string()
-            })
-          }).optional()
-        }),
+        200: z.object({ status: z.string(), data: z.object({ message_id: z.string(), response: z.object({ content: z.string() }).optional() }).optional() }),
         400: errorSchemas.validation,
-      }
-    }
-  }
+      },
+    },
+  },
+
+  // --- CONTACTS ---
+  contacts: {
+    list: { method: 'GET' as const, path: '/api/contacts' as const },
+    get: { method: 'GET' as const, path: '/api/contacts/:id' as const },
+    create: { method: 'POST' as const, path: '/api/contacts' as const },
+    update: { method: 'PATCH' as const, path: '/api/contacts/:id' as const },
+    delete: { method: 'DELETE' as const, path: '/api/contacts/:id' as const },
+    block: { method: 'POST' as const, path: '/api/contacts/:id/block' as const },
+    unblock: { method: 'POST' as const, path: '/api/contacts/:id/unblock' as const },
+  },
+
+  // --- GROUPS ---
+  groups: {
+    list: { method: 'GET' as const, path: '/api/groups' as const },
+    get: { method: 'GET' as const, path: '/api/groups/:id' as const },
+    create: { method: 'POST' as const, path: '/api/groups' as const },
+    update: { method: 'PATCH' as const, path: '/api/groups/:id' as const },
+    delete: { method: 'DELETE' as const, path: '/api/groups/:id' as const },
+  },
+
+  // --- KEYWORD RULES ---
+  rules: {
+    list: { method: 'GET' as const, path: '/api/rules' as const },
+    get: { method: 'GET' as const, path: '/api/rules/:id' as const },
+    create: { method: 'POST' as const, path: '/api/rules' as const },
+    update: { method: 'PATCH' as const, path: '/api/rules/:id' as const },
+    delete: { method: 'DELETE' as const, path: '/api/rules/:id' as const },
+    test: { method: 'POST' as const, path: '/api/rules/test' as const },
+  },
+
+  // --- TEMPLATES ---
+  templates: {
+    list: { method: 'GET' as const, path: '/api/templates' as const },
+    get: { method: 'GET' as const, path: '/api/templates/:id' as const },
+    create: { method: 'POST' as const, path: '/api/templates' as const },
+    update: { method: 'PATCH' as const, path: '/api/templates/:id' as const },
+    delete: { method: 'DELETE' as const, path: '/api/templates/:id' as const },
+  },
+
+  // --- BLOCKED WORDS ---
+  blockedWords: {
+    list: { method: 'GET' as const, path: '/api/blocked-words' as const },
+    create: { method: 'POST' as const, path: '/api/blocked-words' as const },
+    update: { method: 'PATCH' as const, path: '/api/blocked-words/:id' as const },
+    delete: { method: 'DELETE' as const, path: '/api/blocked-words/:id' as const },
+  },
+
+  // --- VIOLATIONS ---
+  violations: {
+    list: { method: 'GET' as const, path: '/api/violations' as const },
+  },
+
+  // --- SETTINGS ---
+  settings: {
+    aiConfig: { method: 'GET' as const, path: '/api/settings/ai' as const },
+    updateAiConfig: { method: 'PATCH' as const, path: '/api/settings/ai' as const },
+    antiSpam: { method: 'GET' as const, path: '/api/settings/anti-spam' as const },
+    updateAntiSpam: { method: 'PATCH' as const, path: '/api/settings/anti-spam' as const },
+    autoReply: { method: 'GET' as const, path: '/api/settings/auto-reply' as const },
+    updateAutoReply: { method: 'PATCH' as const, path: '/api/settings/auto-reply' as const },
+    telegram: { method: 'GET' as const, path: '/api/settings/telegram' as const },
+    updateTelegram: { method: 'PATCH' as const, path: '/api/settings/telegram' as const },
+    whatsapp: { method: 'GET' as const, path: '/api/settings/whatsapp' as const },
+  },
+
+  // --- AUDIT LOG ---
+  audit: {
+    list: { method: 'GET' as const, path: '/api/audit-logs' as const },
+  },
+
+  // --- EXPORT ---
+  export: {
+    messages: { method: 'GET' as const, path: '/api/export/messages' as const },
+    conversations: { method: 'GET' as const, path: '/api/export/conversations' as const },
+    training: { method: 'GET' as const, path: '/api/export/training' as const },
+  },
 };
 
 export function buildUrl(path: string, params?: Record<string, string | number>): string {
   let url = path;
   if (params) {
     Object.entries(params).forEach(([key, value]) => {
-      if (url.includes(`:${key}`)) {
-        url = url.replace(`:${key}`, String(value));
-      }
+      if (url.includes(`:${key}`)) url = url.replace(`:${key}`, String(value));
     });
   }
   return url;
