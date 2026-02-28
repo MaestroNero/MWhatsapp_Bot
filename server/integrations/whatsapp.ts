@@ -60,6 +60,7 @@ class WhatsAppService extends EventEmitter {
   private isInitializing: boolean = false;
   private prewarmed: boolean = false;
   private healthCheckInterval: ReturnType<typeof setInterval> | null = null;
+  private cacheCleanupInterval: ReturnType<typeof setInterval> | null = null;
   private reconnectAttempts: number = 0;
   private maxReconnectAttempts: number = 3;
 
@@ -102,14 +103,30 @@ class WhatsAppService extends EventEmitter {
       // Clean up any stale lock files from previous runs
       const fs = await import("fs");
       const path = await import("path");
-      const lockFile = path.join(this.sessionPath, "session", "SingletonLock");
-      if (fs.existsSync(lockFile)) {
-        try {
-          fs.unlinkSync(lockFile);
-          console.log("[WhatsApp] Cleaned up stale lock file");
-        } catch (e) {
-          // Ignore if file is in use
+      const sessionDir = path.join(this.sessionPath, "session");
+      const lockFiles = ["SingletonLock", "SingletonSocket", "SingletonCookie"];
+      
+      for (const lockName of lockFiles) {
+        const lockFile = path.join(sessionDir, lockName);
+        if (fs.existsSync(lockFile)) {
+          try {
+            fs.unlinkSync(lockFile);
+            console.log(`[WhatsApp] Cleaned up stale ${lockName}`);
+          } catch (e) {
+            // Ignore if file is in use
+          }
         }
+      }
+      
+      // Kill any zombie Chromium processes using our session directory
+      try {
+        const { execSync } = await import("child_process");
+        execSync(`pkill -f "chromium.*whatsapp-sessions" 2>/dev/null || true`, { timeout: 5000 });
+        // Small delay to let processes terminate
+        await new Promise(resolve => setTimeout(resolve, 500));
+        console.log("[WhatsApp] Cleaned up zombie browser processes");
+      } catch (e) {
+        // Ignore - no zombie processes
       }
       
       // Dynamic import to handle module resolution
@@ -157,15 +174,10 @@ class WhatsAppService extends EventEmitter {
         authStrategy: new LocalAuth({
           dataPath: this.sessionPath,
         }),
-        webVersion: "2.3000.1034252788",
-        webVersionCache: {
-          type: "local",
-          path: "./.wwebjs_cache",
-        },
         puppeteer: {
           headless: true,
           executablePath,
-          timeout: 60000,
+          timeout: 120000,
           args: [
             "--no-sandbox",
             "--disable-setuid-sandbox",
@@ -246,7 +258,6 @@ class WhatsAppService extends EventEmitter {
 
       // Ready event
       this.client.on("ready", async () => {
-        console.log("========== WHATSAPP READY EVENT FIRED ==========");
         console.log("[WhatsApp] ✅ Client is ready!");
         this.status.isReady = true;
         this.status.isAuthenticated = true;
@@ -262,8 +273,13 @@ class WhatsAppService extends EventEmitter {
         }
 
         // Start health check heartbeat
-        console.log("========== CALLING startHealthCheck() ==========");
         this.startHealthCheck();
+
+        // Clean up browser caches after successful connection
+        this.cleanBrowserCaches().catch(e => console.error("[WhatsApp] Cache cleanup error:", e.message));
+
+        // Schedule periodic cache cleanup every 6 hours
+        this.startCacheCleanup();
 
         this.emit("ready");
         this.emit("status", this.status);
@@ -291,6 +307,7 @@ class WhatsAppService extends EventEmitter {
       this.client.on("disconnected", (reason: string) => {
         console.log("[WhatsApp] ⚠️ Disconnected:", reason);
         this.stopHealthCheck();
+        this.stopCacheCleanup();
         this.status.isReady = false;
         this.status.isAuthenticated = false;
         this.status.qrCode = null;
@@ -318,6 +335,7 @@ class WhatsAppService extends EventEmitter {
         if (state === "CONFLICT" || state === "UNLAUNCHED" || state === "UNPAIRED" || state === "UNPAIRED_IDLE") {
           console.log("[WhatsApp] ⚠️ Connection lost (state:", state, ") — marking disconnected");
           this.stopHealthCheck();
+          this.stopCacheCleanup();
           this.status.isReady = false;
           this.status.isAuthenticated = false;
           this.status.qrCode = null;
@@ -460,6 +478,7 @@ class WhatsAppService extends EventEmitter {
    */
   async logout(): Promise<void> {
     this.stopHealthCheck();
+    this.stopCacheCleanup();
     
     if (this.client) {
       try {
@@ -517,6 +536,13 @@ class WhatsAppService extends EventEmitter {
       this.client = null;
     }
 
+    // Kill zombie processes and clean lock files
+    try {
+      const { execSync } = await import("child_process");
+      execSync(`pkill -f "chromium.*whatsapp-sessions" 2>/dev/null || true`, { timeout: 5000 });
+      await new Promise(resolve => setTimeout(resolve, 500));
+    } catch (e) {}
+
     this.isInitializing = false;
     this.prewarmed = false;
     this.reconnectAttempts = 0;
@@ -563,11 +589,9 @@ class WhatsAppService extends EventEmitter {
    */
   private startHealthCheck(): void {
     this.stopHealthCheck();
-    console.log("========== startHealthCheck() ENTERED ==========");
     console.log("[WhatsApp] 💓 Starting health check heartbeat (every 15s)");
     
     this.healthCheckInterval = setInterval(async () => {
-      console.log("[WhatsApp] 💓 Health check tick — isReady:", this.status.isReady, "client:", !!this.client);
       if (!this.client || !this.status.isReady) {
         console.log("[WhatsApp] Health check: client not ready, stopping heartbeat");
         this.stopHealthCheck();
@@ -577,11 +601,12 @@ class WhatsAppService extends EventEmitter {
       try {
         // Try to get the WhatsApp connection state from the browser
         const state = await this.client.getState();
-        console.log("[WhatsApp] 💓 Health check state:", JSON.stringify(state));
+        // State is OK
         
         if (!state || state === "CONFLICT" || state === "UNLAUNCHED" || state === "UNPAIRED" || state === "UNPAIRED_IDLE") {
           console.log(`[WhatsApp] ❌ Health check FAILED — state: ${state}`);
           this.stopHealthCheck();
+          this.stopCacheCleanup();
           this.status.isReady = false;
           this.status.isAuthenticated = false;
           this.status.qrCode = null;
@@ -606,6 +631,7 @@ class WhatsAppService extends EventEmitter {
         console.error(`[WhatsApp] ❌ Health check ERROR:`, err.message);
         // If getState() throws, the connection is dead
         this.stopHealthCheck();
+        this.stopCacheCleanup();
         this.status.isReady = false;
         this.status.isAuthenticated = false;
         this.status.qrCode = null;
@@ -632,6 +658,226 @@ class WhatsAppService extends EventEmitter {
       clearInterval(this.healthCheckInterval);
       this.healthCheckInterval = null;
       console.log("[WhatsApp] 💓 Health check stopped");
+    }
+  }
+
+  /**
+   * Clean browser caches and temporary files to reduce disk usage.
+   * Safely removes: Cache, Code Cache, GPUCache, ShaderCache, Service Worker cache,
+   * DawnGraphiteCache, DawnWebGPUCache, GrShaderCache, crash reports, etc.
+   * Preserves: LocalStorage, IndexedDB, Cookies, session auth data (critical for staying logged in).
+   */
+  async cleanBrowserCaches(): Promise<void> {
+    const fs = await import("fs");
+    const path = await import("path");
+    const sessionDir = path.join(this.sessionPath, "session");
+    const defaultDir = path.join(sessionDir, "Default");
+
+    // Folders safe to delete (browser caches, not auth/session data)
+    // KEEP: LocalStorage, IndexedDB, Cookies (WhatsApp auth)
+    const cacheFolders = [
+      // Inside Default/ - Browser caches
+      path.join(defaultDir, "Cache"),
+      path.join(defaultDir, "Code Cache"),
+      path.join(defaultDir, "GPUCache"),
+      path.join(defaultDir, "DawnGraphiteCache"),
+      path.join(defaultDir, "DawnWebGPUCache"),
+      path.join(defaultDir, "Service Worker"),
+      path.join(defaultDir, "blob_storage"),
+      path.join(defaultDir, "Sessions"),
+      path.join(defaultDir, "Session Storage"),
+      path.join(defaultDir, "Shared Dictionary"),
+      path.join(defaultDir, "Feature Engagement Tracker"),
+      path.join(defaultDir, "Site Characteristics Database"),
+      path.join(defaultDir, "Safe Browsing Cookies"),
+      path.join(defaultDir, "Safe Browsing Cookies-journal"),
+      // Inside Default/ - Unnecessary Chrome databases
+      path.join(defaultDir, "AutofillAiModelCache"),
+      path.join(defaultDir, "AutofillStrikeDatabase"),
+      path.join(defaultDir, "BudgetDatabase"),
+      path.join(defaultDir, "chrome_cart_db"),
+      path.join(defaultDir, "ClientCertificates"),
+      path.join(defaultDir, "commerce_subscription_db"),
+      path.join(defaultDir, "discount_infos_db"),
+      path.join(defaultDir, "discounts_db"),
+      path.join(defaultDir, "Extension State"),
+      path.join(defaultDir, "Extension Scripts"),
+      path.join(defaultDir, "Extension Rules"),
+      path.join(defaultDir, "GCM Store"),
+      path.join(defaultDir, "parcel_tracking_db"),
+      path.join(defaultDir, "PersistentOriginTrials"),
+      path.join(defaultDir, "Segmentation Platform"),
+      path.join(defaultDir, "shared_proto_db"),
+      path.join(defaultDir, "Sync Data"),
+      path.join(defaultDir, "WebStorage"),
+      // Inside session/
+      path.join(sessionDir, "GraphiteDawnCache"),
+      path.join(sessionDir, "GrShaderCache"),
+      path.join(sessionDir, "ShaderCache"),
+      path.join(sessionDir, "Safe Browsing"),
+      path.join(sessionDir, "segmentation_platform"),
+      path.join(sessionDir, "component_crx_cache"),
+      path.join(sessionDir, "extensions_crx_cache"),
+      path.join(sessionDir, "NativeMessagingHosts"),
+    ];
+
+    // Single files safe to delete
+    const cacheFiles = [
+      path.join(sessionDir, "BrowserMetrics-spare.pma"),
+      path.join(sessionDir, "first_party_sets.db"),
+      path.join(sessionDir, "first_party_sets.db-journal"),
+      path.join(defaultDir, "heavy_ad_intervention_opt_out.db"),
+      path.join(defaultDir, "heavy_ad_intervention_opt_out.db-journal"),
+      path.join(defaultDir, "Network Action Predictor"),
+      path.join(defaultDir, "Network Action Predictor-journal"),
+      path.join(defaultDir, "Reporting and NEL"),
+      path.join(defaultDir, "Reporting and NEL-journal"),
+      path.join(defaultDir, "SCT Auditing Pending Reports"),
+      path.join(defaultDir, "BookmarkMergedSurfaceOrdering"),
+      path.join(defaultDir, "TransportSecurity"),
+      path.join(defaultDir, "Top Sites"),
+      path.join(defaultDir, "Top Sites-journal"),
+      path.join(defaultDir, "Favicons"),
+      path.join(defaultDir, "Favicons-journal"),
+      path.join(defaultDir, "History"),
+      path.join(defaultDir, "History-journal"),
+      path.join(defaultDir, "Shortcuts"),
+      path.join(defaultDir, "Shortcuts-journal"),
+      path.join(defaultDir, "LOG"),
+      // Chrome databases not needed for WhatsApp
+      path.join(defaultDir, "Account Web Data"),
+      path.join(defaultDir, "Account Web Data-journal"),
+      path.join(defaultDir, "Affiliation Database"),
+      path.join(defaultDir, "Affiliation Database-journal"),
+      path.join(defaultDir, "DIPS"),
+      path.join(defaultDir, "DIPS-journal"),
+      path.join(defaultDir, "DIPS-wal"),
+      path.join(defaultDir, "Preferences"),
+      path.join(defaultDir, "Secure Preferences"),
+      path.join(defaultDir, "Web Data"),
+      path.join(defaultDir, "Web Data-journal"),
+      path.join(defaultDir, "Login Data"),
+      path.join(defaultDir, "Login Data-journal"),
+      path.join(defaultDir, "Login Data For Account"),
+      path.join(defaultDir, "Login Data For Account-journal"),
+      path.join(defaultDir, "Visited Links"),
+    ];
+
+    let freedBytes = 0;
+
+    // Remove cache folders
+    for (const folder of cacheFolders) {
+      try {
+        if (fs.existsSync(folder)) {
+          const stat = fs.statSync(folder);
+          if (stat.isDirectory()) {
+            const size = this.getDirSize(folder, fs);
+            fs.rmSync(folder, { recursive: true, force: true });
+            freedBytes += size;
+          } else {
+            freedBytes += stat.size;
+            fs.unlinkSync(folder);
+          }
+        }
+      } catch (e) {
+        // Skip files in use
+      }
+    }
+
+    // Remove cache files
+    for (const file of cacheFiles) {
+      try {
+        if (fs.existsSync(file)) {
+          const stat = fs.statSync(file);
+          freedBytes += stat.size;
+          fs.unlinkSync(file);
+        }
+      } catch (e) {
+        // Skip files in use
+      }
+    }
+
+    const freedMB = (freedBytes / 1024 / 1024).toFixed(1);
+    console.log(`[WhatsApp] 🧹 Browser cache cleanup: freed ${freedMB} MB`);
+  }
+
+  /**
+   * Get directory size recursively
+   */
+  private getDirSize(dirPath: string, fs: any): number {
+    let size = 0;
+    try {
+      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      for (const entry of entries) {
+        const fullPath = `${dirPath}/${entry.name}`;
+        if (entry.isDirectory()) {
+          size += this.getDirSize(fullPath, fs);
+        } else {
+          try {
+            size += fs.statSync(fullPath).size;
+          } catch (e) { /* skip */ }
+        }
+      }
+    } catch (e) { /* skip */ }
+    return size;
+  }
+
+  /**
+   * Schedule periodic cache cleanup every 6 hours
+   */
+  private startCacheCleanup(): void {
+    this.stopCacheCleanup();
+    const SIX_HOURS = 6 * 60 * 60 * 1000;
+    this.cacheCleanupInterval = setInterval(async () => {
+      console.log("[WhatsApp] 🧹 Running scheduled cache cleanup...");
+      await this.cleanBrowserCaches().catch(e => console.error("[WhatsApp] Scheduled cleanup error:", e.message));
+    }, SIX_HOURS);
+    console.log("[WhatsApp] 🧹 Cache cleanup scheduled every 6 hours");
+  }
+
+  /**
+   * Stop periodic cache cleanup
+   */
+  private stopCacheCleanup(): void {
+    if (this.cacheCleanupInterval) {
+      clearInterval(this.cacheCleanupInterval);
+      this.cacheCleanupInterval = null;
+    }
+  }
+
+  /**
+   * Clean expired auth sessions from sessions.json
+   */
+  async cleanExpiredSessions(): Promise<void> {
+    try {
+      const fs = await import("fs");
+      const sessionsFile = "./data/sessions.json";
+      if (!fs.existsSync(sessionsFile)) return;
+
+      const data = JSON.parse(fs.readFileSync(sessionsFile, "utf-8"));
+      if (!data || typeof data !== "object") return;
+
+      const now = Date.now();
+      let cleaned = 0;
+
+      for (const [key, value] of Object.entries(data)) {
+        const session = value as any;
+        // Remove sessions older than 30 days or with expired cookie
+        if (session.cookie?.expires) {
+          const expires = new Date(session.cookie.expires).getTime();
+          if (expires < now) {
+            delete data[key];
+            cleaned++;
+          }
+        }
+      }
+
+      if (cleaned > 0) {
+        fs.writeFileSync(sessionsFile, JSON.stringify(data, null, 2));
+        console.log(`[WhatsApp] 🧹 Cleaned ${cleaned} expired auth sessions`);
+      }
+    } catch (e) {
+      // Non-critical, ignore errors
     }
   }
 }

@@ -111,6 +111,9 @@ app.use((req, res, next) => {
       
       // Pre-warm WhatsApp browser for faster QR code loading
       setTimeout(() => {
+        // Clean expired auth sessions on startup
+        whatsappService.cleanExpiredSessions().catch(() => {});
+        
         whatsappService.prewarm().catch((err) => {
           console.error("[Server] WhatsApp prewarm failed:", err.message);
         });

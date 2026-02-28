@@ -6,7 +6,7 @@
 import { ReactNode, useState, useEffect } from "react";
 import { Link, useLocation } from "wouter";
 import { 
-  LayoutDashboard, Send, Webhook, Zap, Users, Shield, FileText, Settings, 
+  LayoutDashboard, Send, Zap, Users, Shield, FileText, Settings, 
   LogOut, ChevronDown, BarChart3, Smartphone, MessageSquareText, Bot, 
   MessageCircle, Clock, Sliders, Wifi, WifiOff, Workflow, Menu, X,
   ChevronLeft
@@ -125,7 +125,7 @@ export function Layout({ children }: LayoutProps) {
         isMobile ? "p-4" : "p-4 py-5"
       )}>
         <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center border border-primary/20 shadow-lg shadow-primary/10">
-          <Webhook className="w-5 h-5 text-primary" />
+          <Bot className="w-5 h-5 text-primary" />
         </div>
         {(!isSidebarCollapsed || isMobile) && (
           <motion.span 
@@ -333,7 +333,7 @@ export function Layout({ children }: LayoutProps) {
         <div className="flex items-center justify-between px-4 py-3">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center border border-primary/20">
-              <Webhook className="w-4 h-4 text-primary" />
+              <Bot className="w-4 h-4 text-primary" />
             </div>
             <span className="font-bold text-lg">NexusFlow</span>
           </div>
