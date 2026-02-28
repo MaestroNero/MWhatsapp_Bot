@@ -424,6 +424,118 @@ export function useResumeQueue() {
   });
 }
 
+// ============ WORKFLOWS ============
+export function useWorkflows() {
+  return useFetch<any[]>("workflows", "/api/workflows", true, 5000);
+}
+
+export function useWorkflow(id: number | null) {
+  return useQuery<any>({
+    queryKey: ["workflow", id],
+    queryFn: async () => {
+      if (!id) return null;
+      const res = await fetch(`/api/workflows/${id}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch workflow");
+      return res.json();
+    },
+    enabled: !!id,
+  });
+}
+
+export function useWorkflowMutations() {
+  const qc = useQueryClient();
+  const create = useMutation({
+    mutationFn: (data: any) => apiRequest("POST", "/api/workflows", data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["workflows"] }),
+  });
+  const update = useMutation({
+    mutationFn: ({ id, data }: { id: number; data: any }) => apiRequest("PATCH", `/api/workflows/${id}`, data),
+    onSuccess: (_, vars) => {
+      qc.invalidateQueries({ queryKey: ["workflows"] });
+      qc.invalidateQueries({ queryKey: ["workflow", vars.id] });
+    },
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => apiRequest("DELETE", `/api/workflows/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["workflows"] }),
+  });
+  const toggle = useMutation({
+    mutationFn: (id: number) => apiRequest("POST", `/api/workflows/${id}/toggle`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["workflows"] }),
+  });
+  return { create, update, remove, toggle };
+}
+
+export function useWorkflowSessions(filters?: { workflowId?: number; status?: string }) {
+  const params = new URLSearchParams();
+  if (filters?.workflowId) params.set("workflowId", String(filters.workflowId));
+  if (filters?.status) params.set("status", filters.status);
+  const query = params.toString() ? `?${params}` : "";
+  return useFetch<any[]>("workflow-sessions", `/api/workflow-sessions${query}`, true, 5000);
+}
+
+// ============ PRODUCTS ============
+export function useProducts() {
+  return useFetch<any[]>("products", "/api/products");
+}
+
+export function useProductMutations() {
+  const qc = useQueryClient();
+  const create = useMutation({
+    mutationFn: (data: any) => apiRequest("POST", "/api/products", data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["products"] }),
+  });
+  const update = useMutation({
+    mutationFn: ({ id, data }: { id: number; data: any }) => apiRequest("PATCH", `/api/products/${id}`, data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["products"] }),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => apiRequest("DELETE", `/api/products/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["products"] }),
+  });
+  return { create, update, remove };
+}
+
+// ============ ORDERS ============
+export function useOrders(filters?: { status?: string }) {
+  const params = new URLSearchParams();
+  if (filters?.status) params.set("status", filters.status);
+  const query = params.toString() ? `?${params}` : "";
+  return useFetch<any[]>("orders", `/api/orders${query}`, true, 5000);
+}
+
+export function useOrderStats() {
+  return useFetch<any>("order-stats", "/api/orders/stats", true, 10000);
+}
+
+export function useOrderMutations() {
+  const qc = useQueryClient();
+  const update = useMutation({
+    mutationFn: ({ id, data }: { id: number; data: any }) => apiRequest("PATCH", `/api/orders/${id}`, data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["orders"] });
+      qc.invalidateQueries({ queryKey: ["order-stats"] });
+    },
+  });
+  const action = useMutation({
+    mutationFn: ({ id, ...data }: { id: number; action: string; adminNotes?: string }) =>
+      apiRequest("POST", `/api/orders/${id}/action`, data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["orders"] });
+      qc.invalidateQueries({ queryKey: ["order-stats"] });
+      qc.invalidateQueries({ queryKey: ["workflow-sessions"] });
+    },
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => apiRequest("DELETE", `/api/orders/${id}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["orders"] });
+      qc.invalidateQueries({ queryKey: ["order-stats"] });
+    },
+  });
+  return { update, action, remove };
+}
+
 // ============ EXPORT ============
 export function exportMessages(filters?: { startDate?: string; endDate?: string; platform?: string }) {
   const params = new URLSearchParams();

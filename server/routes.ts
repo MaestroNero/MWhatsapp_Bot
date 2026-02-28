@@ -12,6 +12,7 @@ import {
   updateBlockedWordSchema, updateAiConfigSchema, updateAntiSpamSchema,
   updateAutoReplySchema, updateTelegramConfigSchema, updateBotSettingsSchema,
   testRuleSchema, scheduleMessageSchema, scheduleBroadcastSchema, editJobSchema,
+  updateWorkflowSchema, updateProductSchema, updateOrderSchema,
 } from "@shared/schema";
 import OpenAI from "openai";
 import { processKeywordRules, checkBlockedWords, testMessage } from "./keyword-engine";
@@ -21,12 +22,49 @@ import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 
 // ========================
-// AI CLIENT
+// AI CLIENT - dynamic based on stored config
 // ========================
-const ai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
+let ai: OpenAI = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY || "dummy",
   baseURL: process.env.OPENAI_BASE_URL,
 });
+
+// Provider base URLs
+const PROVIDER_URLS: Record<string, string> = {
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com/v1",
+  groq: "https://api.groq.com/openai/v1",
+  google: "https://generativelanguage.googleapis.com/v1beta/openai",
+  copilot: "https://api.githubcopilot.com",
+  deepseek: "https://api.deepseek.com/v1",
+  openrouter: "https://openrouter.ai/api/v1",
+  xai: "https://api.x.ai/v1",
+  together: "https://api.together.xyz/v1",
+  custom: "http://localhost:11434/v1",
+};
+
+async function getAiClient(): Promise<OpenAI> {
+  try {
+    const cfg = await storage.getAiConfig();
+    if (cfg.apiKey) {
+      const baseURL = cfg.baseUrl || PROVIDER_URLS[cfg.provider] || PROVIDER_URLS.openai;
+      return new OpenAI({ apiKey: cfg.apiKey, baseURL });
+    }
+  } catch {}
+  return ai;
+}
+
+// Rebuild global AI client from config on startup
+(async () => {
+  try {
+    const cfg = await storage.getAiConfig();
+    if (cfg.apiKey) {
+      const baseURL = cfg.baseUrl || PROVIDER_URLS[cfg.provider] || PROVIDER_URLS.openai;
+      ai = new OpenAI({ apiKey: cfg.apiKey, baseURL });
+      console.log(`[AI] Config loaded: provider=${cfg.provider}, model=${cfg.model}`);
+    }
+  } catch {}
+})();
 
 // ========================
 // RATE LIMITERS
@@ -484,7 +522,8 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             if (grp?.customPrompt) systemPrompt = grp.customPrompt;
           }
 
-          const response = await ai.chat.completions.create({
+          const aiClient = await getAiClient();
+          const response = await aiClient.chat.completions.create({
             model: aiCfg.model,
             temperature: parseFloat(aiCfg.temperature),
             max_tokens: aiCfg.maxTokens,
@@ -900,19 +939,229 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // SETTINGS ROUTES
   // ======================
   app.get(api.settings.aiConfig.path, authMiddleware(), async (_req, res) => {
-    res.json(await storage.getAiConfig());
+    const config = await storage.getAiConfig();
+    // Return masked API key for security
+    const safe = { ...config, apiKey: config.apiKey ? "•".repeat(8) + config.apiKey.slice(-4) : null };
+    res.json(safe);
   });
 
   app.patch(api.settings.updateAiConfig.path, authMiddleware("admin"), async (req, res) => {
     try {
       const data = updateAiConfigSchema.parse(req.body);
       const config = await storage.updateAiConfig(data);
-      await storage.createAuditLog({ userId: (req as any).user.userId, action: "update_ai_config", details: JSON.stringify(data) });
+      // Rebuild global AI client with new config
+      if (data.apiKey || data.baseUrl || data.provider) {
+        try {
+          const cfg = await storage.getAiConfig();
+          if (cfg.apiKey) {
+            const baseURL = cfg.baseUrl || PROVIDER_URLS[cfg.provider] || PROVIDER_URLS.openai;
+            ai = new OpenAI({ apiKey: cfg.apiKey, baseURL });
+          }
+        } catch {}
+      }
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "update_ai_config", details: JSON.stringify({ ...data, apiKey: data.apiKey ? "***" : undefined }) });
       emitDataChanged("ai-config", "updated");
-      res.json(config);
+      // Return config without exposing full API key
+      const safe = { ...config, apiKey: config.apiKey ? "•".repeat(8) + config.apiKey.slice(-4) : null };
+      res.json(safe);
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
       res.status(500).json({ message: "خطأ في تحديث إعدادات الذكاء" });
+    }
+  });
+
+  // ======================
+  // AI ROUTES — test, models, Copilot auth
+  // ======================
+  app.post("/api/ai/test", authMiddleware("admin"), async (req, res) => {
+    try {
+      const { provider, apiKey, baseUrl, model } = req.body;
+      if (!apiKey) return res.status(400).json({ message: "مفتاح API مطلوب" });
+
+      const url = baseUrl || PROVIDER_URLS[provider] || PROVIDER_URLS.openai;
+      const client = new OpenAI({ apiKey, baseURL: url });
+
+      const completion = await client.chat.completions.create({
+        model: model || "gpt-4o-mini",
+        messages: [{ role: "user", content: "Say hello in one word" }],
+        max_tokens: 10,
+      });
+
+      const text = completion.choices[0]?.message?.content;
+      res.json({ success: true, response: text, model: completion.model });
+    } catch (err: any) {
+      console.error("[AI Test]", err.message);
+      res.status(400).json({ success: false, message: err.message || "فشل الاتصال" });
+    }
+  });
+
+  app.post("/api/ai/models", authMiddleware("admin"), async (req, res) => {
+    try {
+      const { provider, apiKey, baseUrl } = req.body;
+      if (!apiKey) return res.status(400).json({ message: "مفتاح API مطلوب" });
+
+      const url = baseUrl || PROVIDER_URLS[provider] || PROVIDER_URLS.openai;
+
+      // Google Gemini uses a different models endpoint
+      if (provider === "google") {
+        try {
+          const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
+          if (!resp.ok) throw new Error("فشل جلب نماذج Google");
+          const data = await resp.json() as any;
+          const models = (data.models || [])
+            .filter((m: any) => m.name?.includes("gemini"))
+            .map((m: any) => ({
+              id: m.name?.replace("models/", "") || m.name,
+              name: m.displayName || m.name,
+              owned_by: "google",
+            }));
+          return res.json({ models });
+        } catch (err: any) {
+          return res.status(400).json({ message: err.message });
+        }
+      }
+
+      // Anthropic — no models list API, return known models
+      if (provider === "anthropic") {
+        return res.json({
+          models: [
+            { id: "claude-sonnet-4-20250514", name: "Claude Sonnet 4", owned_by: "anthropic" },
+            { id: "claude-3-7-sonnet-20250219", name: "Claude 3.7 Sonnet", owned_by: "anthropic" },
+            { id: "claude-3-5-sonnet-20241022", name: "Claude 3.5 Sonnet", owned_by: "anthropic" },
+            { id: "claude-3-5-haiku-20241022", name: "Claude 3.5 Haiku", owned_by: "anthropic" },
+            { id: "claude-3-opus-20240229", name: "Claude 3 Opus", owned_by: "anthropic" },
+            { id: "claude-3-haiku-20240307", name: "Claude 3 Haiku", owned_by: "anthropic" },
+          ]
+        });
+      }
+
+      // OpenAI-compatible providers (OpenAI, Groq, Together, OpenRouter, xAI, DeepSeek, Custom)
+      const client = new OpenAI({ apiKey, baseURL: url });
+      const list = await client.models.list();
+      const models: any[] = [];
+      for await (const m of list) {
+        models.push({ id: m.id, name: m.id, owned_by: m.owned_by || provider });
+      }
+      // Sort by name
+      models.sort((a, b) => a.id.localeCompare(b.id));
+      res.json({ models });
+    } catch (err: any) {
+      console.error("[AI Models]", err.message);
+      res.status(400).json({ message: err.message || "فشل جلب النماذج" });
+    }
+  });
+
+  // Copilot Device Flow — Step 1: request device code
+  app.post("/api/ai/copilot/device-code", authMiddleware("admin"), async (_req, res) => {
+    try {
+      const clientId = "Iv1.b507a08c87ecfe98"; // GitHub Copilot CLI client ID (public)
+      const resp = await fetch("https://github.com/login/device/code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": "NexusFlow/1.0" },
+        body: JSON.stringify({ client_id: clientId, scope: "copilot" }),
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        console.log("[Copilot] Device code failed:", resp.status, text.substring(0, 200));
+        throw new Error("فشل بدء مصادقة GitHub");
+      }
+      const data = await resp.json() as any;
+      console.log("[Copilot] Device code obtained:", data.user_code);
+      res.json(data);
+    } catch (err: any) {
+      res.status(400).json({ message: err.message });
+    }
+  });
+
+  // Copilot Device Flow — Step 2: poll for token
+  app.post("/api/ai/copilot/poll-token", authMiddleware("admin"), async (req, res) => {
+    try {
+      const { device_code } = req.body;
+      if (!device_code) return res.status(400).json({ message: "device_code مطلوب" });
+      const clientId = "Iv1.b507a08c87ecfe98";
+      const resp = await fetch("https://github.com/login/oauth/access_token", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": "NexusFlow/1.0",
+        },
+        body: JSON.stringify({
+          client_id: clientId,
+          device_code,
+          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        }),
+      });
+
+      let data: any;
+      const respText = await resp.text();
+      try { data = JSON.parse(respText); } catch {
+        console.log("[Copilot Poll] Non-JSON response from GitHub:", respText.substring(0, 200));
+        return res.json({ status: "authorization_pending" });
+      }
+
+      console.log("[Copilot Poll] GitHub response:", JSON.stringify({ error: data.error, has_token: !!data.access_token }));
+
+      if (data.access_token) {
+        // Save the GitHub access token — try to get Copilot internal token
+        let copilotToken = data.access_token;
+        try {
+          const copilotResp = await fetch("https://api.github.com/copilot_internal/v2/token", {
+            headers: {
+              Authorization: `token ${data.access_token}`,
+              Accept: "application/json",
+              "User-Agent": "NexusFlow/1.0",
+            },
+          });
+          if (copilotResp.ok) {
+            const copilotData = await copilotResp.json() as any;
+            if (copilotData.token) {
+              copilotToken = copilotData.token;
+              console.log("[Copilot] Got internal Copilot token (expires_at:", copilotData.expires_at, ")");
+            }
+          } else {
+            console.log("[Copilot] Internal token endpoint returned:", copilotResp.status, "- using GitHub token as fallback");
+          }
+        } catch (e: any) {
+          console.log("[Copilot] Internal token fetch failed:", e.message, "- using GitHub token as fallback");
+        }
+
+        // Auto-save the config
+        try {
+          await storage.updateAiConfig({
+            provider: "copilot",
+            apiKey: data.access_token, // Always save the long-lived GitHub token
+            baseUrl: "https://api.githubcopilot.com",
+          });
+          // Rebuild AI client
+          const cfg = await storage.getAiConfig();
+          if (cfg && cfg.apiKey) {
+            const baseURL = cfg.baseUrl || PROVIDER_URLS["copilot"];
+            ai = new OpenAI({ apiKey: copilotToken, baseURL });
+          }
+          console.log("[Copilot] Config saved & AI client rebuilt");
+        } catch (e: any) {
+          console.log("[Copilot] Failed to auto-save config:", e.message);
+        }
+
+        return res.json({ status: "ready", token: copilotToken, github_token: data.access_token });
+      }
+
+      // Still waiting
+      if (data.error === "authorization_pending") {
+        return res.json({ status: "authorization_pending" });
+      }
+
+      // GitHub says slow down — tell client to increase interval
+      if (data.error === "slow_down") {
+        return res.json({ status: "slow_down" });
+      }
+
+      // Expired or denied
+      res.json({ status: data.error || "error", error_description: data.error_description || "حدث خطأ في المصادقة" });
+    } catch (err: any) {
+      console.error("[Copilot Poll] Error:", err.message);
+      res.json({ status: "authorization_pending" }); // Don't send 400 — let client keep polling
     }
   });
 
@@ -1276,6 +1525,325 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // ======================
+  // WORKFLOW ROUTES
+  // ======================
+  const { workflowEngine } = await import("./workflow-engine");
+
+  // Get all workflows
+  app.get("/api/workflows", authMiddleware(), async (req, res) => {
+    try {
+      const wfs = await storage.getWorkflows();
+      // Attach steps for each workflow
+      const result = await Promise.all(wfs.map(async (wf: any) => {
+        const steps = await storage.getWorkflowSteps(wf.id);
+        return { ...wf, steps, stepsCount: steps.length };
+      }));
+      res.json(result);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Get single workflow with steps
+  app.get("/api/workflows/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const wf = await storage.getWorkflow(id);
+      if (!wf) return res.status(404).json({ message: "Workflow not found" });
+      const steps = await storage.getWorkflowSteps(id);
+      res.json({ ...wf, steps });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Create workflow
+  app.post("/api/workflows", authMiddleware(), async (req, res) => {
+    try {
+      const { steps, ...workflowData } = req.body;
+      const wf = await storage.createWorkflow(workflowData);
+      if (!wf) return res.status(500).json({ message: "Failed to create workflow" });
+      
+      // Create steps if provided
+      if (steps && Array.isArray(steps)) {
+        for (const step of steps) {
+          await storage.createWorkflowStep({
+            workflowId: wf.id,
+            stepOrder: step.stepOrder || step.order || 0,
+            type: step.type,
+            label: step.label,
+            config: typeof step.config === "string" ? step.config : JSON.stringify(step.config || {}),
+            enabled: step.enabled !== false,
+          });
+        }
+      }
+      
+      const result = await storage.getWorkflow(wf.id);
+      const resultSteps = await storage.getWorkflowSteps(wf.id);
+      res.json({ ...result, steps: resultSteps });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Update workflow
+  app.patch("/api/workflows/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const { steps, ...updates } = req.body;
+      
+      await storage.updateWorkflow(id, updates);
+      
+      // Replace steps if provided
+      if (steps && Array.isArray(steps)) {
+        await storage.replaceWorkflowSteps(id, steps.map((s: any, idx: number) => ({
+          workflowId: id,
+          stepOrder: s.stepOrder ?? s.order ?? idx,
+          type: s.type,
+          label: s.label || null,
+          config: typeof s.config === "string" ? s.config : JSON.stringify(s.config || {}),
+          enabled: s.enabled !== false,
+        })));
+      }
+      
+      const result = await storage.getWorkflow(id);
+      const resultSteps = await storage.getWorkflowSteps(id);
+      res.json({ ...result, steps: resultSteps });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Delete workflow
+  app.delete("/api/workflows/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      await storage.deleteWorkflow(id);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Toggle workflow active state
+  app.post("/api/workflows/:id/toggle", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const wf = await storage.getWorkflow(id);
+      if (!wf) return res.status(404).json({ message: "Workflow not found" });
+      await storage.updateWorkflow(id, { isActive: !wf.isActive });
+      res.json({ success: true, isActive: !wf.isActive });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Get workflow sessions
+  app.get("/api/workflow-sessions", authMiddleware(), async (req, res) => {
+    try {
+      const filters: any = {};
+      if (req.query.workflowId) filters.workflowId = parseInt(req.query.workflowId as string);
+      if (req.query.phone) filters.phone = req.query.phone as string;
+      if (req.query.status) filters.status = req.query.status as string;
+      const sessions = await storage.getWorkflowSessions(filters);
+      res.json(sessions);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Cancel a workflow session
+  app.delete("/api/workflow-sessions/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      await storage.updateWorkflowSession(id, { status: "cancelled", completedAt: new Date() });
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // ======================
+  // WORKFLOW STEP ROUTES
+  // ======================
+  // Add a step to a workflow
+  app.post("/api/workflows/:id/steps", authMiddleware(), async (req, res) => {
+    try {
+      const workflowId = parseInt(req.params.id as string);
+      const existingSteps = await storage.getWorkflowSteps(workflowId);
+      const step = await storage.createWorkflowStep({
+        workflowId,
+        stepOrder: req.body.stepOrder ?? existingSteps.length,
+        type: req.body.type,
+        label: req.body.label || null,
+        config: typeof req.body.config === "string" ? req.body.config : JSON.stringify(req.body.config || {}),
+        enabled: req.body.enabled !== false,
+      });
+      res.json(step);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Update a single step
+  app.patch("/api/workflows/:id/steps/:stepId", authMiddleware(), async (req, res) => {
+    try {
+      const stepId = parseInt(req.params.stepId as string);
+      const updates: any = {};
+      if (req.body.type !== undefined) updates.type = req.body.type;
+      if (req.body.label !== undefined) updates.label = req.body.label;
+      if (req.body.config !== undefined) updates.config = typeof req.body.config === "string" ? req.body.config : JSON.stringify(req.body.config);
+      if (req.body.enabled !== undefined) updates.enabled = req.body.enabled;
+      if (req.body.stepOrder !== undefined) updates.stepOrder = req.body.stepOrder;
+      await storage.updateWorkflowStep(stepId, updates);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Delete a step
+  app.delete("/api/workflows/:id/steps/:stepId", authMiddleware(), async (req, res) => {
+    try {
+      const stepId = parseInt(req.params.stepId as string);
+      await storage.deleteWorkflowStep(stepId);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // ======================
+  // PRODUCT ROUTES
+  // ======================
+  app.get("/api/products", authMiddleware(), async (req, res) => {
+    try {
+      const filters: any = {};
+      if (req.query.category) filters.category = req.query.category as string;
+      if (req.query.active) filters.isActive = req.query.active === "true";
+      const prods = await storage.getProducts(filters);
+      res.json(prods);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.get("/api/products/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const p = await storage.getProduct(id);
+      if (!p) return res.status(404).json({ message: "Product not found" });
+      res.json(p);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.post("/api/products", authMiddleware(), async (req, res) => {
+    try {
+      const p = await storage.createProduct(req.body);
+      res.json(p);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.patch("/api/products/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const p = await storage.updateProduct(id, req.body);
+      res.json(p);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.delete("/api/products/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      await storage.deleteProduct(id);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // ======================
+  // ORDER ROUTES
+  // ======================
+  app.get("/api/orders", authMiddleware(), async (req, res) => {
+    try {
+      const filters: any = {};
+      if (req.query.phone) filters.phone = req.query.phone as string;
+      if (req.query.status) filters.status = req.query.status as string;
+      const ords = await storage.getOrders(filters);
+      res.json(ords);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.get("/api/orders/stats", authMiddleware(), async (req, res) => {
+    try {
+      const stats = await storage.getOrderStats();
+      res.json(stats);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.get("/api/orders/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const o = await storage.getOrder(id);
+      if (!o) return res.status(404).json({ message: "Order not found" });
+      res.json(o);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.patch("/api/orders/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const o = await storage.updateOrder(id, req.body);
+      res.json(o);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Approve/reject an order (also handles workflow session resumption)
+  app.post("/api/orders/:id/action", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const { action, adminNotes } = req.body;
+      
+      if (!["approve", "reject"].includes(action)) {
+        return res.status(400).json({ message: "Action must be approve or reject" });
+      }
+      
+      const order = await storage.getOrder(id);
+      if (!order) return res.status(404).json({ message: "Order not found" });
+      
+      const result = await workflowEngine.handleAdminAction(order.orderNumber, action, adminNotes);
+      res.json({ success: true, message: result });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.delete("/api/orders/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      await storage.deleteOrder(id);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // ======================
   // INTEGRATION ROUTES (WhatsApp & Telegram)
   // ======================
   try {
@@ -1386,11 +1954,29 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           skipReason = "existing_contact";
         }
         
-        // ===== Process keyword engine =====
+        // ===== Process workflow engine FIRST (active sessions & triggers) =====
         let response: string | null = null;
         let responseMethod = shouldRespond ? "keyword" : skipReason;
         
-        const keywordResult = shouldRespond ? await processKeywordRules(msg.body, msg.isGroup, "whatsapp", senderPhone, msg.mediaType || "text", msg.groupId) : { matched: false };
+        if (shouldRespond) {
+          try {
+            const { workflowEngine } = await import("./workflow-engine");
+            const wfResult = await workflowEngine.processIncomingMessage(
+              msg.body, senderPhone, msg.senderName, msg.isGroup, "whatsapp"
+            );
+            if (wfResult && wfResult.response) {
+              response = wfResult.response;
+              responseMethod = "workflow";
+              console.log(`[WhatsApp] 🔄 Workflow response for ${senderPhone}: "${response?.substring(0, 60)}"`);
+              // If the workflow handled the message, skip the keyword engine
+            }
+          } catch (wfError) {
+            console.error("[WhatsApp] Workflow engine error:", (wfError as Error).message);
+          }
+        }
+        
+        // ===== Process keyword engine (only if workflow didn't handle it) =====
+        const keywordResult = (shouldRespond && !response) ? await processKeywordRules(msg.body, msg.isGroup, "whatsapp", senderPhone, msg.mediaType || "text", msg.groupId) : { matched: false };
         
         if (keywordResult.matched) {
           console.log(`[WhatsApp] ✓ Rule: ${keywordResult.rule?.name}`);
@@ -1433,7 +2019,8 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             try {
               const aiConfig = await storage.getAiConfig();
               if (aiConfig.isActive) {
-                const completion = await ai.chat.completions.create({
+                const aiClient = await getAiClient();
+                const completion = await aiClient.chat.completions.create({
                   model: aiConfig.model,
                   messages: [
                     { role: "system", content: aiConfig.systemPrompt },

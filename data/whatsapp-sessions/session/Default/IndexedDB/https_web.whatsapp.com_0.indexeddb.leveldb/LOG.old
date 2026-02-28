@@ -1,58 +1,86 @@
-2026/02/28-17:36:08.030 14b667 Reusing MANIFEST /home/nero/Downloads/qcdma work /Chat-Enhance/data/whatsapp-sessions/session/Default/IndexedDB/https_web.whatsapp.com_0.indexeddb.leveldb/MANIFEST-000001
-2026/02/28-17:36:08.031 14b667 Recovering log #2514
-2026/02/28-17:36:08.035 14b667 Reusing old log /home/nero/Downloads/qcdma work /Chat-Enhance/data/whatsapp-sessions/session/Default/IndexedDB/https_web.whatsapp.com_0.indexeddb.leveldb/002514.log 
-2026/02/28-17:36:13.779 14b667 Compacting 1@1 + 3@2 files
-2026/02/28-17:36:13.824 14b667 Generated table #2529@1: 38463 keys, 2203608 bytes
-2026/02/28-17:36:13.860 14b667 Generated table #2530@1: 28079 keys, 2166565 bytes
-2026/02/28-17:36:13.889 14b667 Generated table #2531@1: 18332 keys, 2154036 bytes
-2026/02/28-17:36:13.889 14b667 Compacted 1@1 + 3@2 files => 6524209 bytes
-2026/02/28-17:36:13.896 14b667 compacted to: files[ 0 0 14 0 0 0 0 ]
-2026/02/28-17:38:49.003 14b667 Level-0 table #2533: started
-2026/02/28-17:38:49.025 14b667 Level-0 table #2533: 1189776 bytes OK
-2026/02/28-17:38:49.033 14b667 Delete type=2 #2513
-2026/02/28-17:38:49.033 14b667 Delete type=2 #2517
-2026/02/28-17:38:49.033 14b667 Delete type=2 #2512
-2026/02/28-17:38:49.033 14b667 Delete type=0 #2514
-2026/02/28-17:38:49.033 14b667 Delete type=2 #2511
-2026/02/28-17:38:53.203 14b667 Compacting 1@0 + 0@1 files
-2026/02/28-17:38:53.224 14b667 Generated table #2534@0: 25217 keys, 505593 bytes
-2026/02/28-17:38:53.230 14b667 Generated table #2535@0: 995 keys, 69575 bytes
-2026/02/28-17:38:53.230 14b667 Compacted 1@0 + 0@1 files => 575168 bytes
-2026/02/28-17:38:53.236 14b667 compacted to: files[ 0 2 14 0 0 0 0 ]
-2026/02/28-17:38:53.236 14b667 Delete type=2 #2533
-2026/02/28-17:38:56.277 14b667 Compacting 1@1 + 10@2 files
-2026/02/28-17:38:56.321 14b667 Generated table #2536@1: 67733 keys, 2214139 bytes
-2026/02/28-17:38:56.361 14b667 Generated table #2537@1: 95135 keys, 2247505 bytes
-2026/02/28-17:38:56.402 14b667 Generated table #2538@1: 99904 keys, 2252911 bytes
-2026/02/28-17:38:56.439 14b667 Generated table #2539@1: 59099 keys, 2277702 bytes
-2026/02/28-17:38:56.467 14b667 Generated table #2540@1: 22159 keys, 2178393 bytes
-2026/02/28-17:38:56.507 14b667 Generated table #2541@1: 62590 keys, 2223413 bytes
-2026/02/28-17:38:56.548 14b667 Generated table #2542@1: 62860 keys, 2229397 bytes
-2026/02/28-17:38:56.588 14b667 Generated table #2543@1: 45393 keys, 2211814 bytes
-2026/02/28-17:38:56.617 14b667 Generated table #2544@1: 9665 keys, 2183300 bytes
-2026/02/28-17:38:56.662 14b667 Generated table #2545@1: 30597 keys, 2233293 bytes
-2026/02/28-17:38:56.668 14b667 Generated table #2546@1: 7 keys, 120981 bytes
-2026/02/28-17:38:56.668 14b667 Compacted 1@1 + 10@2 files => 22372848 bytes
-2026/02/28-17:38:56.678 14b667 compacted to: files[ 0 1 15 0 0 0 0 ]
-2026/02/28-17:38:56.679 14b667 Delete type=2 #2527
-2026/02/28-17:38:56.679 14b667 Delete type=2 #2523
-2026/02/28-17:38:56.679 14b667 Delete type=2 #2526
-2026/02/28-17:38:56.679 14b667 Delete type=2 #2534
-2026/02/28-17:38:56.679 14b667 Delete type=2 #2520
-2026/02/28-17:38:56.679 14b667 Delete type=2 #2521
-2026/02/28-17:38:56.679 14b667 Delete type=2 #2525
-2026/02/28-17:38:56.679 14b667 Delete type=2 #2522
-2026/02/28-17:38:56.679 14b667 Delete type=2 #2519
-2026/02/28-17:38:56.679 14b667 Delete type=2 #2518
-2026/02/28-17:38:56.679 14b667 Delete type=2 #2524
-2026/02/28-17:42:12.095 14b667 Compacting 1@1 + 3@2 files
-2026/02/28-17:42:12.133 14b667 Generated table #2547@1: 38465 keys, 2204178 bytes
-2026/02/28-17:42:12.163 14b667 Generated table #2548@1: 27933 keys, 2166433 bytes
-2026/02/28-17:42:12.192 14b667 Generated table #2549@1: 18303 keys, 2156793 bytes
-2026/02/28-17:42:12.197 14b667 Generated table #2550@1: 229 keys, 16053 bytes
-2026/02/28-17:42:12.197 14b667 Compacted 1@1 + 3@2 files => 6543457 bytes
-2026/02/28-17:42:12.203 14b667 compacted to: files[ 0 0 16 0 0 0 0 ]
-2026/02/28-17:42:12.204 14b667 Delete type=2 #2531
-2026/02/28-17:42:12.204 14b667 Delete type=2 #2530
-2026/02/28-17:42:12.204 14b667 Delete type=2 #2535
-2026/02/28-17:42:12.204 14b667 Delete type=2 #2529
+2026/02/28-20:05:57.072 16cd4d Reusing MANIFEST /home/nero/Downloads/qcdma work /Chat-Enhance/data/whatsapp-sessions/session/Default/IndexedDB/https_web.whatsapp.com_0.indexeddb.leveldb/MANIFEST-000001
+2026/02/28-20:05:57.073 16cd4d Recovering log #2908
+2026/02/28-20:05:57.076 16cd4d Reusing old log /home/nero/Downloads/qcdma work /Chat-Enhance/data/whatsapp-sessions/session/Default/IndexedDB/https_web.whatsapp.com_0.indexeddb.leveldb/002908.log 
+2026/02/28-20:05:57.346 16cd44 Compacting 1@1 + 10@2 files
+2026/02/28-20:05:57.392 16cd44 Generated table #2913@1: 63745 keys, 2209983 bytes
+2026/02/28-20:05:57.435 16cd44 Generated table #2914@1: 95142 keys, 2247572 bytes
+2026/02/28-20:05:57.481 16cd44 Generated table #2915@1: 97883 keys, 2249891 bytes
+2026/02/28-20:05:57.522 16cd44 Generated table #2916@1: 101588 keys, 2254544 bytes
+2026/02/28-20:05:57.555 16cd44 Generated table #2917@1: 23965 keys, 2259623 bytes
+2026/02/28-20:05:57.588 16cd44 Generated table #2918@1: 30673 keys, 2182583 bytes
+2026/02/28-20:05:57.632 16cd44 Generated table #2919@1: 71823 keys, 2237235 bytes
+2026/02/28-20:05:57.672 16cd44 Generated table #2920@1: 55315 keys, 2223776 bytes
+2026/02/28-20:05:57.703 16cd44 Generated table #2921@1: 27698 keys, 2187274 bytes
+2026/02/28-20:05:57.733 16cd44 Generated table #2922@1: 16365 keys, 2203560 bytes
+2026/02/28-20:05:57.740 16cd44 Generated table #2923@1: 1427 keys, 109466 bytes
+2026/02/28-20:05:57.740 16cd44 Compacted 1@1 + 10@2 files => 22365507 bytes
+2026/02/28-20:05:57.747 16cd44 compacted to: files[ 0 1 15 0 0 0 0 ]
+2026/02/28-20:05:57.747 16cd44 Delete type=2 #2907
+2026/02/28-20:05:57.747 16cd44 Delete type=2 #2903
+2026/02/28-20:05:57.747 16cd44 Delete type=2 #2904
+2026/02/28-20:05:57.747 16cd44 Delete type=2 #2901
+2026/02/28-20:05:57.747 16cd44 Delete type=2 #2899
+2026/02/28-20:05:57.747 16cd44 Delete type=2 #2910
+2026/02/28-20:05:57.747 16cd44 Delete type=2 #2900
+2026/02/28-20:05:57.747 16cd44 Delete type=2 #2906
+2026/02/28-20:05:57.747 16cd44 Delete type=2 #2902
+2026/02/28-20:05:57.747 16cd44 Delete type=2 #2898
+2026/02/28-20:05:57.747 16cd44 Delete type=2 #2905
+2026/02/28-20:06:00.631 16cd44 Compacting 1@1 + 4@2 files
+2026/02/28-20:06:00.682 16cd44 Generated table #2924@1: 31739 keys, 2201226 bytes
+2026/02/28-20:06:00.727 16cd44 Generated table #2925@1: 38112 keys, 2196908 bytes
+2026/02/28-20:06:00.765 16cd44 Generated table #2926@1: 23169 keys, 2160966 bytes
+2026/02/28-20:06:00.794 16cd44 Generated table #2927@1: 13899 keys, 1766234 bytes
+2026/02/28-20:06:00.794 16cd44 Compacted 1@1 + 4@2 files => 8325334 bytes
+2026/02/28-20:06:00.803 16cd44 compacted to: files[ 0 0 15 0 0 0 0 ]
+2026/02/28-20:06:14.279 16cd44 Level-0 table #2929: started
+2026/02/28-20:06:14.301 16cd44 Level-0 table #2929: 1054381 bytes OK
+2026/02/28-20:06:14.312 16cd44 Delete type=0 #2908
+2026/02/28-20:06:14.312 16cd44 Delete type=2 #2911
+2026/02/28-20:06:14.312 16cd44 Delete type=2 #2894
+2026/02/28-20:06:14.312 16cd44 Delete type=2 #2897
+2026/02/28-20:06:14.312 16cd44 Delete type=2 #2895
+2026/02/28-20:06:14.312 16cd44 Delete type=2 #2896
+2026/02/28-20:06:19.738 16cd44 Compacting 1@0 + 0@1 files
+2026/02/28-20:06:19.754 16cd44 Generated table #2930@0: 21783 keys, 414320 bytes
+2026/02/28-20:06:19.761 16cd44 Generated table #2931@0: 2049 keys, 138455 bytes
+2026/02/28-20:06:19.761 16cd44 Compacted 1@0 + 0@1 files => 552775 bytes
+2026/02/28-20:06:19.767 16cd44 compacted to: files[ 0 2 15 0 0 0 0 ]
+2026/02/28-20:06:19.767 16cd44 Delete type=2 #2929
+2026/02/28-20:06:40.977 16cd44 Compacting 1@1 + 10@2 files
+2026/02/28-20:06:41.019 16cd44 Generated table #2932@1: 65952 keys, 2213670 bytes
+2026/02/28-20:06:41.058 16cd44 Generated table #2933@1: 95136 keys, 2247950 bytes
+2026/02/28-20:06:41.098 16cd44 Generated table #2934@1: 97812 keys, 2249162 bytes
+2026/02/28-20:06:41.139 16cd44 Generated table #2935@1: 101588 keys, 2254607 bytes
+2026/02/28-20:06:41.172 16cd44 Generated table #2936@1: 26084 keys, 2262708 bytes
+2026/02/28-20:06:41.203 16cd44 Generated table #2937@1: 28805 keys, 2181598 bytes
+2026/02/28-20:06:41.247 16cd44 Generated table #2938@1: 72147 keys, 2237068 bytes
+2026/02/28-20:06:41.287 16cd44 Generated table #2939@1: 56066 keys, 2224108 bytes
+2026/02/28-20:06:41.316 16cd44 Generated table #2940@1: 28949 keys, 2189635 bytes
+2026/02/28-20:06:41.344 16cd44 Generated table #2941@1: 15670 keys, 2202639 bytes
+2026/02/28-20:06:41.350 16cd44 Generated table #2942@1: 782 keys, 60558 bytes
+2026/02/28-20:06:41.350 16cd44 Compacted 1@1 + 10@2 files => 22323703 bytes
+2026/02/28-20:06:41.356 16cd44 compacted to: files[ 0 1 16 0 0 0 0 ]
+2026/02/28-20:06:41.356 16cd44 Delete type=2 #2930
+2026/02/28-20:06:41.357 16cd44 Delete type=2 #2915
+2026/02/28-20:06:41.357 16cd44 Delete type=2 #2922
+2026/02/28-20:06:41.357 16cd44 Delete type=2 #2913
+2026/02/28-20:06:41.357 16cd44 Delete type=2 #2916
+2026/02/28-20:06:41.357 16cd44 Delete type=2 #2914
+2026/02/28-20:06:41.357 16cd44 Delete type=2 #2920
+2026/02/28-20:06:41.357 16cd44 Delete type=2 #2921
+2026/02/28-20:06:41.357 16cd44 Delete type=2 #2919
+2026/02/28-20:06:41.357 16cd44 Delete type=2 #2917
+2026/02/28-20:06:41.357 16cd44 Delete type=2 #2918
+2026/02/28-20:07:58.495 16cd4d Compacting 1@1 + 4@2 files
+2026/02/28-20:07:58.541 16cd4d Generated table #2943@1: 31741 keys, 2200987 bytes
+2026/02/28-20:07:58.580 16cd4d Generated table #2944@1: 38112 keys, 2196817 bytes
+2026/02/28-20:07:58.608 16cd4d Generated table #2945@1: 23110 keys, 2160785 bytes
+2026/02/28-20:07:58.630 16cd4d Generated table #2946@1: 13972 keys, 1773146 bytes
+2026/02/28-20:07:58.630 16cd4d Compacted 1@1 + 4@2 files => 8331735 bytes
+2026/02/28-20:07:58.638 16cd4d compacted to: files[ 0 0 16 0 0 0 0 ]
+2026/02/28-20:07:58.638 16cd4d Delete type=2 #2925
+2026/02/28-20:07:58.638 16cd4d Delete type=2 #2924
+2026/02/28-20:07:58.638 16cd4d Delete type=2 #2931
+2026/02/28-20:07:58.638 16cd4d Delete type=2 #2927
+2026/02/28-20:07:58.638 16cd4d Delete type=2 #2926

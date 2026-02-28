@@ -3,9 +3,11 @@ import {
   users, messages, contacts, groups, keywordRules, templates,
   blockedWords, violations, auditLog, aiConfig, antiSpamConfig,
   whatsappSessions, telegramConfig, telegramForwardLog, scheduledMessages, autoReplySchedule, botSettings,
+  workflows, workflowSteps, workflowSessions, products, orders,
   type InsertMessage, type InsertUser, type InsertContact, type InsertGroup,
   type InsertKeywordRule, type InsertTemplate, type InsertBlockedWord,
-  type InsertViolation
+  type InsertViolation, type InsertWorkflow, type InsertWorkflowStep,
+  type InsertProduct, type InsertOrder
 } from "@shared/schema";
 import { eq, desc, asc, and, or, sql, count, gte, lte, like } from "drizzle-orm";
 import crypto from "crypto";
@@ -685,6 +687,219 @@ export class DatabaseStorage {
   // --- TELEGRAM FORWARD LOGS ---
   async getTelegramForwardLogs(limit = 100) {
     return db.select().from(telegramForwardLog).orderBy(desc(telegramForwardLog.createdAt)).limit(limit);
+  }
+
+  // ========================
+  // WORKFLOWS
+  // ========================
+  async getWorkflows() {
+    return db.select().from(workflows).orderBy(desc(workflows.createdAt));
+  }
+
+  async getActiveWorkflows() {
+    return db.select().from(workflows).where(eq(workflows.isActive, true));
+  }
+
+  async getWorkflow(id: number) {
+    const [w] = await db.select().from(workflows).where(eq(workflows.id, id));
+    return w;
+  }
+
+  async createWorkflow(data: InsertWorkflow) {
+    const result = await db.insert(workflows).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getWorkflow(insertId);
+  }
+
+  async updateWorkflow(id: number, updates: any) {
+    const clean = cleanUpdates(updates);
+    await db.update(workflows).set({ ...clean, updatedAt: new Date() }).where(eq(workflows.id, id));
+    return this.getWorkflow(id);
+  }
+
+  async deleteWorkflow(id: number) {
+    // Delete related sessions first (FK has no CASCADE)
+    await db.delete(workflowSessions).where(eq(workflowSessions.workflowId, id));
+    // Steps have ON DELETE CASCADE, but delete explicitly for safety
+    await db.delete(workflowSteps).where(eq(workflowSteps.workflowId, id));
+    await db.delete(workflows).where(eq(workflows.id, id));
+  }
+
+  async incrementWorkflowRunCount(id: number) {
+    await db.update(workflows).set({
+      runCount: sql`${workflows.runCount} + 1`,
+      lastRunAt: new Date(),
+    }).where(eq(workflows.id, id));
+  }
+
+  // --- WORKFLOW STEPS ---
+  async getWorkflowSteps(workflowId: number) {
+    return db.select().from(workflowSteps)
+      .where(eq(workflowSteps.workflowId, workflowId))
+      .orderBy(asc(workflowSteps.stepOrder));
+  }
+
+  async getWorkflowStep(id: number) {
+    const [s] = await db.select().from(workflowSteps).where(eq(workflowSteps.id, id));
+    return s;
+  }
+
+  async createWorkflowStep(data: InsertWorkflowStep) {
+    const result = await db.insert(workflowSteps).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getWorkflowStep(insertId);
+  }
+
+  async updateWorkflowStep(id: number, updates: any) {
+    await db.update(workflowSteps).set(updates).where(eq(workflowSteps.id, id));
+    return this.getWorkflowStep(id);
+  }
+
+  async deleteWorkflowStep(id: number) {
+    await db.delete(workflowSteps).where(eq(workflowSteps.id, id));
+  }
+
+  async replaceWorkflowSteps(workflowId: number, steps: InsertWorkflowStep[]) {
+    // Delete all existing steps and insert new ones
+    await db.delete(workflowSteps).where(eq(workflowSteps.workflowId, workflowId));
+    for (const step of steps) {
+      await db.insert(workflowSteps).values({ ...step, workflowId });
+    }
+    return this.getWorkflowSteps(workflowId);
+  }
+
+  // --- WORKFLOW SESSIONS ---
+  async getWorkflowSessions(filters?: { workflowId?: number; phone?: string; status?: string }) {
+    const conditions: any[] = [];
+    if (filters?.workflowId) conditions.push(eq(workflowSessions.workflowId, filters.workflowId));
+    if (filters?.phone) conditions.push(eq(workflowSessions.phone, filters.phone));
+    if (filters?.status) conditions.push(eq(workflowSessions.status, filters.status));
+    let query = db.select().from(workflowSessions);
+    if (conditions.length > 0) query = query.where(and(...conditions)) as any;
+    return query.orderBy(desc(workflowSessions.startedAt)).limit(200);
+  }
+
+  async getActiveSessionForPhone(phone: string) {
+    const [s] = await db.select().from(workflowSessions)
+      .where(and(
+        eq(workflowSessions.phone, phone),
+        or(
+          eq(workflowSessions.status, "active"),
+          eq(workflowSessions.status, "waiting_reply"),
+          eq(workflowSessions.status, "waiting_approval"),
+        )
+      ))
+      .orderBy(desc(workflowSessions.startedAt))
+      .limit(1);
+    return s;
+  }
+
+  async getWorkflowSession(id: number) {
+    const [s] = await db.select().from(workflowSessions).where(eq(workflowSessions.id, id));
+    return s;
+  }
+
+  async createWorkflowSession(data: any) {
+    const result = await db.insert(workflowSessions).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getWorkflowSession(insertId);
+  }
+
+  async updateWorkflowSession(id: number, updates: any) {
+    await db.update(workflowSessions).set({ ...updates, lastActivityAt: new Date() }).where(eq(workflowSessions.id, id));
+    return this.getWorkflowSession(id);
+  }
+
+  async deleteWorkflowSession(id: number) {
+    await db.delete(workflowSessions).where(eq(workflowSessions.id, id));
+  }
+
+  // ========================
+  // PRODUCTS
+  // ========================
+  async getProducts(filters?: { category?: string; isActive?: boolean }) {
+    const conditions: any[] = [];
+    if (filters?.category) conditions.push(eq(products.category, filters.category));
+    if (filters?.isActive !== undefined) conditions.push(eq(products.isActive, filters.isActive));
+    let query = db.select().from(products);
+    if (conditions.length > 0) query = query.where(and(...conditions)) as any;
+    return query.orderBy(desc(products.createdAt));
+  }
+
+  async getProduct(id: number) {
+    const [p] = await db.select().from(products).where(eq(products.id, id));
+    return p;
+  }
+
+  async createProduct(data: InsertProduct) {
+    const result = await db.insert(products).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getProduct(insertId);
+  }
+
+  async updateProduct(id: number, updates: any) {
+    const clean = cleanUpdates(updates);
+    await db.update(products).set({ ...clean, updatedAt: new Date() }).where(eq(products.id, id));
+    return this.getProduct(id);
+  }
+
+  async deleteProduct(id: number) {
+    await db.delete(products).where(eq(products.id, id));
+  }
+
+  // ========================
+  // ORDERS
+  // ========================
+  async getOrders(filters?: { phone?: string; status?: string; limit?: number }) {
+    const conditions: any[] = [];
+    if (filters?.phone) conditions.push(eq(orders.phone, filters.phone));
+    if (filters?.status) conditions.push(eq(orders.status, filters.status));
+    let query = db.select().from(orders);
+    if (conditions.length > 0) query = query.where(and(...conditions)) as any;
+    return query.orderBy(desc(orders.createdAt)).limit(filters?.limit || 200);
+  }
+
+  async getOrder(id: number) {
+    const [o] = await db.select().from(orders).where(eq(orders.id, id));
+    return o;
+  }
+
+  async getOrderByNumber(orderNumber: string) {
+    const [o] = await db.select().from(orders).where(eq(orders.orderNumber, orderNumber));
+    return o;
+  }
+
+  async createOrder(data: InsertOrder) {
+    const result = await db.insert(orders).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getOrder(insertId);
+  }
+
+  async updateOrder(id: number, updates: any) {
+    const clean = cleanUpdates(updates);
+    await db.update(orders).set({ ...clean, updatedAt: new Date() }).where(eq(orders.id, id));
+    return this.getOrder(id);
+  }
+
+  async deleteOrder(id: number) {
+    await db.delete(orders).where(eq(orders.id, id));
+  }
+
+  async getOrderStats() {
+    const [result] = await db.select({
+      total: count(),
+      pending: sql<number>`SUM(CASE WHEN ${orders.status} IN ('pending', 'awaiting_payment') THEN 1 ELSE 0 END)`,
+      approved: sql<number>`SUM(CASE WHEN ${orders.status} = 'approved' THEN 1 ELSE 0 END)`,
+      completed: sql<number>`SUM(CASE WHEN ${orders.status} = 'completed' THEN 1 ELSE 0 END)`,
+      rejected: sql<number>`SUM(CASE WHEN ${orders.status} = 'rejected' THEN 1 ELSE 0 END)`,
+    }).from(orders);
+    return {
+      total: result?.total || 0,
+      pending: Number(result?.pending) || 0,
+      approved: Number(result?.approved) || 0,
+      completed: Number(result?.completed) || 0,
+      rejected: Number(result?.rejected) || 0,
+    };
   }
 
   // --- SEED ADMIN ---

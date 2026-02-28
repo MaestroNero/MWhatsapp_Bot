@@ -116,18 +116,18 @@ export function Layout({ children }: LayoutProps) {
     );
   };
 
-  // Sidebar content (shared between mobile and desktop)
-  const SidebarContent = ({ isMobile = false }: { isMobile?: boolean }) => (
+  // Sidebar content renderer (called as function to preserve DOM stability)
+  const sidebarContent = (isMobileView = false) => (
     <>
       {/* Logo */}
       <div className={cn(
         "flex items-center gap-3 border-b border-white/5",
-        isMobile ? "p-4" : "p-4 py-5"
+        isMobileView ? "p-4" : "p-4 py-5"
       )}>
         <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center border border-primary/20 shadow-lg shadow-primary/10">
           <Bot className="w-5 h-5 text-primary" />
         </div>
-        {(!isSidebarCollapsed || isMobile) && (
+        {(!isSidebarCollapsed || isMobileView) && (
           <motion.span 
             initial={{ opacity: 0, x: -10 }}
             animate={{ opacity: 1, x: 0 }}
@@ -136,7 +136,7 @@ export function Layout({ children }: LayoutProps) {
             NexusFlow
           </motion.span>
         )}
-        {isMobile && (
+        {isMobileView && (
           <button
             onClick={() => setIsMobileMenuOpen(false)}
             className="mr-auto p-2 hover:bg-white/5 rounded-lg"
@@ -149,7 +149,7 @@ export function Layout({ children }: LayoutProps) {
       {/* Navigation */}
       <nav className={cn(
         "flex-1 overflow-y-auto scrollbar-thin",
-        isMobile ? "px-3 py-4" : "px-3 py-4"
+        isMobileView ? "px-3 py-4" : "px-3 py-4"
       )}>
         {navGroups.map((group, groupIdx) => {
           const isGroupCollapsed = collapsedGroups.includes(group.title);
@@ -157,7 +157,7 @@ export function Layout({ children }: LayoutProps) {
           return (
             <div key={group.title} className={groupIdx > 0 ? "mt-4" : ""}>
               {/* Group Header */}
-              {(!isSidebarCollapsed || isMobile) && (
+              {(!isSidebarCollapsed || isMobileView) && (
                 <button
                   onClick={() => toggleGroup(group.title)}
                   className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-muted-foreground/70 hover:text-muted-foreground transition-colors"
@@ -195,7 +195,7 @@ export function Layout({ children }: LayoutProps) {
                                 ? "bg-primary/10 text-primary font-medium shadow-sm" 
                                 : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
                             )}
-                            title={isSidebarCollapsed && !isMobile ? item.label : undefined}
+                            title={isSidebarCollapsed && !isMobileView ? item.label : undefined}
                           >
                             {isActive && (
                               <motion.div 
@@ -208,7 +208,7 @@ export function Layout({ children }: LayoutProps) {
                               "w-[18px] h-[18px] flex-shrink-0",
                               isActive ? "text-primary" : "text-muted-foreground/70 group-hover:text-foreground"
                             )} />
-                            {(!isSidebarCollapsed || isMobile) && (
+                            {(!isSidebarCollapsed || isMobileView) && (
                               <span className="truncate text-sm">{item.label}</span>
                             )}
                           </Link>
@@ -226,13 +226,13 @@ export function Layout({ children }: LayoutProps) {
       {/* WhatsApp Status */}
       <div className={cn(
         "px-4 py-3 border-t border-white/5",
-        isSidebarCollapsed && !isMobile ? "flex justify-center" : ""
+        isSidebarCollapsed && !isMobileView ? "flex justify-center" : ""
       )}>
         <Link 
           href="/whatsapp" 
           className={cn(
             "flex items-center gap-2 text-sm transition-all hover:opacity-80",
-            isSidebarCollapsed && !isMobile ? "justify-center" : ""
+            isSidebarCollapsed && !isMobileView ? "justify-center" : ""
           )}
         >
           {isConnected ? (
@@ -241,14 +241,14 @@ export function Layout({ children }: LayoutProps) {
                 <Wifi className="w-4 h-4 text-green-500" />
                 <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-green-500 rounded-full animate-pulse" />
               </div>
-              {(!isSidebarCollapsed || isMobile) && (
+              {(!isSidebarCollapsed || isMobileView) && (
                 <span className="text-green-500 font-medium">واتساب متصل</span>
               )}
             </>
           ) : (
             <>
               <WifiOff className="w-4 h-4 text-red-500" />
-              {(!isSidebarCollapsed || isMobile) && (
+              {(!isSidebarCollapsed || isMobileView) && (
                 <span className="text-red-500 font-medium">غير متصل</span>
               )}
             </>
@@ -260,28 +260,28 @@ export function Layout({ children }: LayoutProps) {
       {user && (
         <div className={cn(
           "p-3 m-3 mt-0 rounded-xl bg-gradient-to-br from-white/5 to-transparent border border-white/5",
-          isSidebarCollapsed && !isMobile ? "p-2 m-2" : ""
+          isSidebarCollapsed && !isMobileView ? "p-2 m-2" : ""
         )}>
           <div className="relative">
             <button 
               onClick={() => setShowUserMenu(!showUserMenu)} 
               className={cn(
                 "w-full flex items-center text-sm transition-colors hover:bg-white/5 rounded-lg p-2 -m-2",
-                isSidebarCollapsed && !isMobile ? "justify-center" : "justify-between"
+                isSidebarCollapsed && !isMobileView ? "justify-center" : "justify-between"
               )}
             >
               <div className="flex items-center gap-2">
                 <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-primary/30 to-primary/10 flex items-center justify-center text-sm font-semibold text-primary border border-primary/20">
                   {user.displayName.charAt(0)}
                 </div>
-                {(!isSidebarCollapsed || isMobile) && (
+                {(!isSidebarCollapsed || isMobileView) && (
                   <div className="text-right">
                     <div className="font-medium text-foreground">{user.displayName}</div>
                     <div className="text-xs text-muted-foreground">{user.role === "admin" ? "مدير" : "مستخدم"}</div>
                   </div>
                 )}
               </div>
-              {(!isSidebarCollapsed || isMobile) && (
+              {(!isSidebarCollapsed || isMobileView) && (
                 <ChevronDown className={cn("w-4 h-4 transition-transform", showUserMenu && "rotate-180")} />
               )}
             </button>
@@ -310,7 +310,7 @@ export function Layout({ children }: LayoutProps) {
       )}
 
       {/* Collapse Toggle (Desktop only) */}
-      {!isMobile && (
+      {!isMobileView && (
         <button
           onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
           className="hidden lg:flex items-center justify-center py-3 border-t border-white/5 hover:bg-white/5 transition-colors"
@@ -367,7 +367,7 @@ export function Layout({ children }: LayoutProps) {
               transition={{ type: "spring", damping: 25, stiffness: 300 }}
               className="md:hidden fixed top-0 right-0 bottom-0 w-[280px] bg-card/95 backdrop-blur-xl border-l border-white/5 z-50 flex flex-col overflow-hidden"
             >
-              <SidebarContent isMobile />
+              {sidebarContent(true)}
             </motion.aside>
           </>
         )}
@@ -380,7 +380,7 @@ export function Layout({ children }: LayoutProps) {
         transition={{ duration: 0.2, ease: "easeInOut" }}
         className="hidden md:flex fixed top-0 right-0 bottom-0 bg-card/50 backdrop-blur-sm border-l border-white/5 flex-col z-30"
       >
-        <SidebarContent />
+        {sidebarContent(false)}
       </motion.aside>
 
       {/* Main Content */}

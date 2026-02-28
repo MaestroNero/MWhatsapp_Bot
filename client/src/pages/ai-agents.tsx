@@ -1,503 +1,781 @@
 /**
- * AI Agents Management Page
- * إدارة وكلاء الذكاء الاصطناعي وربط الـ APIs
+ * AI Agents — إدارة وكلاء الذكاء الاصطناعي
+ * إعداد المزود + مفتاح API + جلب النماذج مباشرة + مصادقة Copilot
  */
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Layout } from "@/components/layout";
 import { useToast } from "@/hooks/use-toast";
-import { 
-  Bot, Key, Save, Plus, Trash2, Settings, Zap, 
-  CheckCircle, XCircle, Eye, EyeOff, RefreshCw,
-  Globe, Server, Cpu, Shield, TestTube, Loader2
+import {
+  Bot, Key, Save, Trash2, Zap, CheckCircle, XCircle,
+  Eye, EyeOff, RefreshCw, Globe, Cpu, TestTube, Loader2,
+  ChevronDown, ChevronUp, Settings, Thermometer, Hash, MessageSquare,
+  Copy, ExternalLink, Shield, Sparkles, ArrowRight,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
-interface AIProvider {
+// =======================
+// CSS Constants
+// =======================
+const INPUT = "w-full bg-gray-900/60 border border-gray-600/50 rounded-xl px-4 py-2.5 text-white text-sm placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40 transition-all";
+const LABEL = "block text-xs font-semibold text-gray-400 mb-1.5";
+const BTN = "flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium transition-all disabled:opacity-50";
+
+// =======================
+// Providers
+// =======================
+interface ProviderDef {
   id: string;
   name: string;
-  displayName: string;
   icon: string;
-  description: string;
-  models: string[];
+  color: string;
+  bg: string;
+  desc: string;
   baseUrl: string;
-  isConfigured: boolean;
+  defaultModels: string[];
+  canFetchModels: boolean;
+  apiKeyPlaceholder: string;
+  authType: "key" | "copilot";
+  helpUrl?: string;
 }
 
-interface AIConfig {
-  provider: string;
-  apiKey: string;
-  baseUrl: string;
-  model: string;
-  maxTokens: number;
-  temperature: number;
-  systemPrompt: string;
-  isActive: boolean;
-}
-
-const defaultProviders: AIProvider[] = [
+const PROVIDERS: ProviderDef[] = [
   {
-    id: "openai",
-    name: "openai",
-    displayName: "OpenAI",
-    icon: "🤖",
-    description: "GPT-4, GPT-4o, GPT-3.5 Turbo",
-    models: ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-4", "gpt-3.5-turbo"],
+    id: "openai", name: "OpenAI", icon: "🤖",
+    color: "text-green-400", bg: "from-green-500/10 to-green-600/5 border-green-500/20",
+    desc: "GPT-4o, GPT-4, o3, o4-mini",
     baseUrl: "https://api.openai.com/v1",
-    isConfigured: false,
+    defaultModels: ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-4", "gpt-3.5-turbo", "o3-mini"],
+    canFetchModels: true, apiKeyPlaceholder: "sk-...", authType: "key",
+    helpUrl: "https://platform.openai.com/api-keys",
   },
   {
-    id: "anthropic",
-    name: "anthropic",
-    displayName: "Anthropic",
-    icon: "🔮",
-    description: "Claude 3.5, Claude 3 Opus/Sonnet",
-    models: ["claude-3-5-sonnet-20241022", "claude-3-opus-20240229", "claude-3-sonnet-20240229", "claude-3-haiku-20240307"],
+    id: "anthropic", name: "Anthropic", icon: "🔮",
+    color: "text-purple-400", bg: "from-purple-500/10 to-purple-600/5 border-purple-500/20",
+    desc: "Claude Sonnet 4, Claude 3.7, Claude 3.5",
     baseUrl: "https://api.anthropic.com/v1",
-    isConfigured: false,
+    defaultModels: ["claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219", "claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022", "claude-3-opus-20240229"],
+    canFetchModels: true, apiKeyPlaceholder: "sk-ant-...", authType: "key",
+    helpUrl: "https://console.anthropic.com/settings/keys",
   },
   {
-    id: "copilot",
-    name: "copilot",
-    displayName: "GitHub Copilot",
-    icon: "🐙",
-    description: "GitHub Copilot API - مصادقة عبر GitHub",
-    models: ["gpt-4o", "gpt-4o-mini", "claude-3.5-sonnet", "o3-mini"],
+    id: "copilot", name: "GitHub Copilot", icon: "🐙",
+    color: "text-gray-300", bg: "from-gray-500/10 to-gray-600/5 border-gray-500/20",
+    desc: "GPT-4o, Claude, o3 عبر Copilot",
     baseUrl: "https://api.githubcopilot.com",
-    isConfigured: false,
+    defaultModels: ["gpt-4o", "gpt-4o-mini", "claude-3.5-sonnet", "o3-mini", "o4-mini"],
+    canFetchModels: false, apiKeyPlaceholder: "", authType: "copilot",
+    helpUrl: "https://github.com/settings/copilot",
   },
   {
-    id: "groq",
-    name: "groq",
-    displayName: "Groq",
-    icon: "⚡",
-    description: "LLaMA 3, Mixtral - سريع جداً",
-    models: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"],
+    id: "groq", name: "Groq", icon: "⚡",
+    color: "text-orange-400", bg: "from-orange-500/10 to-orange-600/5 border-orange-500/20",
+    desc: "LLaMA 3.3, Mixtral — سرعة فائقة",
     baseUrl: "https://api.groq.com/openai/v1",
-    isConfigured: false,
+    defaultModels: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "llama-3.1-70b-versatile", "mixtral-8x7b-32768", "gemma2-9b-it"],
+    canFetchModels: true, apiKeyPlaceholder: "gsk_...", authType: "key",
+    helpUrl: "https://console.groq.com/keys",
   },
   {
-    id: "google",
-    name: "google",
-    displayName: "Google AI",
-    icon: "🌐",
-    description: "Gemini Pro, Gemini Flash",
-    models: ["gemini-1.5-pro", "gemini-1.5-flash", "gemini-pro"],
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    isConfigured: false,
+    id: "google", name: "Google Gemini", icon: "🌐",
+    color: "text-blue-400", bg: "from-blue-500/10 to-blue-600/5 border-blue-500/20",
+    desc: "Gemini 2.5 Pro/Flash",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    defaultModels: ["gemini-2.5-flash-preview-05-20", "gemini-2.5-pro-preview-05-06", "gemini-2.0-flash", "gemini-1.5-pro", "gemini-1.5-flash"],
+    canFetchModels: true, apiKeyPlaceholder: "AIza...", authType: "key",
+    helpUrl: "https://aistudio.google.com/apikey",
   },
   {
-    id: "custom",
-    name: "custom",
-    displayName: "Custom / Self-Hosted",
-    icon: "🔧",
-    description: "Ollama, LM Studio, أو أي API متوافق",
-    models: [],
+    id: "deepseek", name: "DeepSeek", icon: "🔵",
+    color: "text-cyan-400", bg: "from-cyan-500/10 to-cyan-600/5 border-cyan-500/20",
+    desc: "DeepSeek V3, R1 — أسعار منخفضة",
+    baseUrl: "https://api.deepseek.com/v1",
+    defaultModels: ["deepseek-chat", "deepseek-reasoner"],
+    canFetchModels: true, apiKeyPlaceholder: "sk-...", authType: "key",
+    helpUrl: "https://platform.deepseek.com/api_keys",
+  },
+  {
+    id: "openrouter", name: "OpenRouter", icon: "🚀",
+    color: "text-pink-400", bg: "from-pink-500/10 to-pink-600/5 border-pink-500/20",
+    desc: "مئات النماذج من مزود واحد",
+    baseUrl: "https://openrouter.ai/api/v1",
+    defaultModels: ["openai/gpt-4o", "anthropic/claude-3.5-sonnet", "google/gemini-pro-1.5", "meta-llama/llama-3.1-70b-instruct"],
+    canFetchModels: true, apiKeyPlaceholder: "sk-or-v1-...", authType: "key",
+    helpUrl: "https://openrouter.ai/keys",
+  },
+  {
+    id: "xai", name: "xAI (Grok)", icon: "✖️",
+    color: "text-white", bg: "from-gray-500/10 to-gray-600/5 border-gray-500/20",
+    desc: "Grok-2, Grok-2 Mini",
+    baseUrl: "https://api.x.ai/v1",
+    defaultModels: ["grok-2-latest", "grok-2-mini", "grok-beta"],
+    canFetchModels: true, apiKeyPlaceholder: "xai-...", authType: "key",
+    helpUrl: "https://console.x.ai",
+  },
+  {
+    id: "together", name: "Together AI", icon: "🤝",
+    color: "text-indigo-400", bg: "from-indigo-500/10 to-indigo-600/5 border-indigo-500/20",
+    desc: "نماذج مفتوحة المصدر",
+    baseUrl: "https://api.together.xyz/v1",
+    defaultModels: ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "mistralai/Mixtral-8x22B-Instruct-v0.1", "Qwen/Qwen2.5-72B-Instruct-Turbo"],
+    canFetchModels: true, apiKeyPlaceholder: "", authType: "key",
+    helpUrl: "https://api.together.xyz/settings/api-keys",
+  },
+  {
+    id: "custom", name: "Custom / Ollama", icon: "🔧",
+    color: "text-gray-400", bg: "from-gray-500/10 to-gray-600/5 border-gray-500/20",
+    desc: "Ollama, LM Studio, أي API متوافق",
     baseUrl: "http://localhost:11434/v1",
-    isConfigured: false,
+    defaultModels: [],
+    canFetchModels: true, apiKeyPlaceholder: "ollama", authType: "key",
   },
 ];
 
+// =======================
+// Page
+// =======================
 export default function AIAgentsPage() {
   const { toast } = useToast();
-  const [providers, setProviders] = useState<AIProvider[]>(defaultProviders);
-  const [selectedProvider, setSelectedProvider] = useState<AIProvider | null>(null);
-  const [config, setConfig] = useState<AIConfig>({
-    provider: "",
-    apiKey: "",
-    baseUrl: "",
-    model: "",
-    maxTokens: 1024,
-    temperature: 0.7,
-    systemPrompt: "أنت مساعد ذكي ومفيد. أجب على الأسئلة بوضوح وباللغة العربية.",
-    isActive: false,
-  });
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<"success" | "error" | null>(null);
-  const [saving, setSaving] = useState(false);
+
+  // State
+  const [provider, setProvider] = useState<string | null>(null);
+  const [apiKey, setApiKey] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [model, setModel] = useState("");
+  const [maxTokens, setMaxTokens] = useState(1024);
+  const [temperature, setTemperature] = useState(0.7);
+  const [systemPrompt, setSystemPrompt] = useState("أنت مساعد ذكي ومفيد. أجب على الأسئلة بوضوح وباللغة العربية.");
+  const [fallback, setFallback] = useState("عذراً، لم أتمكن من معالجة طلبك حالياً.");
+  const [isActive, setIsActive] = useState(false);
+  const [showKey, setShowKey] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [customModel, setCustomModel] = useState("");
 
-  // Load saved configuration
-  useEffect(() => {
-    fetchConfig();
-  }, []);
+  // Models
+  const [models, setModels] = useState<{ id: string; name: string }[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
 
-  async function fetchConfig() {
-    try {
-      const res = await fetch("/api/settings/ai-config", { credentials: "include" });
-      if (res.ok) {
+  // Testing
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<"success" | "error" | null>(null);
+
+  // Save
+  const [saving, setSaving] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  // Copilot
+  const [copilotState, setCopilotState] = useState<"idle" | "pending" | "polling" | "ready">("idle");
+  const [deviceCode, setDeviceCode] = useState<{ user_code: string; verification_uri: string; device_code: string; interval: number } | null>(null);
+  const pollRef = useRef<NodeJS.Timeout | null>(null);
+
+  const prov = PROVIDERS.find(p => p.id === provider);
+
+  // ---- Load existing config ----
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch("/api/settings/ai", { credentials: "include" });
+        if (!res.ok) return;
         const data = await res.json();
         if (data) {
-          setConfig(data);
-          // Mark provider as configured
-          const provider = providers.find(p => p.name === data.provider);
-          if (provider) {
-            setSelectedProvider(provider);
-            setProviders(prev => prev.map(p => 
-              p.name === data.provider ? { ...p, isConfigured: true } : p
-            ));
-          }
+          setProvider(data.provider || null);
+          setApiKey(data.apiKey || "");
+          setBaseUrl(data.baseUrl || "");
+          setModel(data.model || "");
+          setMaxTokens(data.maxTokens || 1024);
+          setTemperature(parseFloat(data.temperature) || 0.7);
+          setSystemPrompt(data.systemPrompt || "");
+          setFallback(data.fallbackResponse || "");
+          setIsActive(!!data.isActive);
         }
-      }
-    } catch (error) {
-      console.error("Failed to fetch AI config:", error);
-    }
-  }
+      } catch {}
+      setLoaded(true);
+    })();
+  }, []);
 
-  async function saveConfig() {
-    setSaving(true);
+  // ---- Copilot cleanup ----
+  useEffect(() => {
+    return () => { if (pollRef.current) clearTimeout(pollRef.current); };
+  }, []);
+
+  // ---- Select provider ----
+  const selectProvider = useCallback((id: string) => {
+    const p = PROVIDERS.find(x => x.id === id)!;
+    setProvider(id);
+    setBaseUrl(p.baseUrl);
+    if (!model || !p.defaultModels.includes(model)) {
+      setModel(p.defaultModels[0] || "");
+    }
+    setModels(p.defaultModels.map(m => ({ id: m, name: m })));
+    setTestResult(null);
+    setCopilotState("idle");
+    if (pollRef.current) { clearTimeout(pollRef.current); pollRef.current = null; }
+  }, [model]);
+
+  // ---- Fetch models from server ----
+  const fetchModels = useCallback(async () => {
+    if (!provider || !apiKey) return;
+    setFetchingModels(true);
     try {
-      const res = await fetch("/api/settings/ai-config", {
-        method: "PUT",
+      const res = await fetch("/api/ai/models", {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify(config),
+        body: JSON.stringify({ provider, apiKey: apiKey.startsWith("•") ? undefined : apiKey, baseUrl }),
       });
-
-      if (res.ok) {
-        toast({ title: "تم حفظ الإعدادات بنجاح" });
-        setProviders(prev => prev.map(p => 
-          p.name === config.provider ? { ...p, isConfigured: true } : p
-        ));
-      } else {
-        const error = await res.json();
-        toast({ title: error.message || "فشل حفظ الإعدادات", variant: "destructive" });
+      if (!res.ok) {
+        const err = await res.json();
+        toast({ title: err.message || "فشل جلب النماذج", variant: "destructive" });
+        return;
       }
-    } catch (error) {
-      toast({ title: "حدث خطأ أثناء الحفظ", variant: "destructive" });
+      const data = await res.json();
+      if (data.models?.length) {
+        setModels(data.models);
+        toast({ title: `تم جلب ${data.models.length} نموذج` });
+        // Auto-select first if current model not in list
+        if (!data.models.find((m: any) => m.id === model)) {
+          setModel(data.models[0].id);
+        }
+      } else {
+        toast({ title: "لم يتم العثور على نماذج", variant: "destructive" });
+      }
+    } catch {
+      toast({ title: "فشل جلب النماذج", variant: "destructive" });
     } finally {
-      setSaving(false);
+      setFetchingModels(false);
     }
-  }
+  }, [provider, apiKey, baseUrl, model, toast]);
 
-  async function testConnection() {
-    if (!config.apiKey || !config.baseUrl) {
-      toast({ title: "أدخل مفتاح API والعنوان أولاً", variant: "destructive" });
+  // ---- Test connection ----
+  const testConnection = useCallback(async () => {
+    if (!apiKey || apiKey.startsWith("•")) {
+      toast({ title: "أدخل مفتاح API أولاً", variant: "destructive" });
       return;
     }
-
     setTesting(true);
     setTestResult(null);
-
     try {
       const res = await fetch("/api/ai/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({
-          provider: config.provider,
-          apiKey: config.apiKey,
-          baseUrl: config.baseUrl,
-          model: config.model,
-        }),
+        body: JSON.stringify({ provider, apiKey, baseUrl, model }),
       });
-
       if (res.ok) {
+        const data = await res.json();
         setTestResult("success");
-        toast({ title: "الاتصال ناجح! ✓" });
+        toast({ title: `✓ الاتصال ناجح — ${data.model || model}` });
       } else {
+        const err = await res.json();
         setTestResult("error");
-        const error = await res.json();
-        toast({ title: error.message || "فشل الاتصال", variant: "destructive" });
+        toast({ title: err.message || "فشل الاتصال", variant: "destructive" });
       }
-    } catch (error) {
+    } catch {
       setTestResult("error");
       toast({ title: "فشل اختبار الاتصال", variant: "destructive" });
     } finally {
       setTesting(false);
     }
-  }
+  }, [provider, apiKey, baseUrl, model, toast]);
 
-  function selectProvider(provider: AIProvider) {
-    setSelectedProvider(provider);
-    setConfig(prev => ({
-      ...prev,
-      provider: provider.name,
-      baseUrl: provider.baseUrl,
-      model: provider.models[0] || "",
-    }));
-    setTestResult(null);
+  // ---- Save config ----
+  const saveConfig = useCallback(async () => {
+    if (!provider) return;
+    setSaving(true);
+    try {
+      const body: any = {
+        provider,
+        model,
+        systemPrompt,
+        temperature: String(temperature),
+        maxTokens,
+        isActive,
+        fallbackResponse: fallback || "عذراً، لم أتمكن من معالجة طلبك حالياً.",
+      };
+      // Only send apiKey and baseUrl if not masked
+      if (apiKey && !apiKey.startsWith("•")) body.apiKey = apiKey;
+      if (baseUrl) body.baseUrl = baseUrl;
+
+      const res = await fetch("/api/settings/ai", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setApiKey(data.apiKey || "");
+        toast({ title: "تم حفظ الإعدادات بنجاح ✓" });
+      } else {
+        const err = await res.json();
+        toast({ title: err.message || "فشل الحفظ", variant: "destructive" });
+      }
+    } catch {
+      toast({ title: "حدث خطأ أثناء الحفظ", variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  }, [provider, apiKey, baseUrl, model, maxTokens, temperature, systemPrompt, fallback, isActive, toast]);
+
+  // ---- Copilot Device Auth ----
+  const startCopilotAuth = useCallback(async () => {
+    setCopilotState("pending");
+    try {
+      const res = await fetch("/api/ai/copilot/device-code", {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ message: "فشل الاتصال بـ GitHub" }));
+        toast({ title: err.message || "فشل بدء المصادقة", variant: "destructive" });
+        setCopilotState("idle");
+        return;
+      }
+      const data = await res.json();
+      setDeviceCode(data);
+      setCopilotState("polling");
+
+      // Recursive polling with dynamic interval
+      let currentInterval = (data.interval || 5) * 1000;
+      const startTime = Date.now();
+      const maxWaitMs = 15 * 60 * 1000; // 15 minutes
+
+      const doPoll = async () => {
+        // Timeout check
+        if (Date.now() - startTime > maxWaitMs) {
+          pollRef.current = null;
+          setCopilotState("idle");
+          toast({ title: "انتهت مهلة المصادقة — حاول مرة أخرى", variant: "destructive" });
+          return;
+        }
+
+        try {
+          const r = await fetch("/api/ai/copilot/poll-token", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ device_code: data.device_code }),
+          });
+
+          if (!r.ok) {
+            // Retry after interval
+            pollRef.current = setTimeout(doPoll, currentInterval);
+            return;
+          }
+
+          const d = await r.json().catch(() => null);
+          if (!d) {
+            pollRef.current = setTimeout(doPoll, currentInterval);
+            return;
+          }
+
+          if (d.status === "ready" && (d.token || d.github_token)) {
+            pollRef.current = null;
+            setApiKey(d.github_token || d.token);
+            setCopilotState("ready");
+            toast({ title: "تم الاتصال بـ GitHub Copilot بنجاح! ✓" });
+            return;
+          }
+
+          if (d.status === "slow_down") {
+            // GitHub says slow down — add 5 seconds
+            currentInterval += 5000;
+            pollRef.current = setTimeout(doPoll, currentInterval);
+            return;
+          }
+
+          if (d.status === "expired_token" || d.status === "access_denied" || d.status === "error") {
+            pollRef.current = null;
+            setCopilotState("idle");
+            toast({ title: d.error_description || "فشلت المصادقة — حاول مرة أخرى", variant: "destructive" });
+            return;
+          }
+
+          // authorization_pending → keep polling
+          pollRef.current = setTimeout(doPoll, currentInterval);
+        } catch {
+          // Network error — retry
+          pollRef.current = setTimeout(doPoll, currentInterval);
+        }
+      };
+
+      // Start first poll after initial interval
+      pollRef.current = setTimeout(doPoll, currentInterval);
+    } catch {
+      setCopilotState("idle");
+      toast({ title: "فشل الاتصال", variant: "destructive" });
+    }
+  }, [toast]);
+
+  // ---- Copy code ----
+  const copyToClipboard = useCallback((text: string) => {
+    navigator.clipboard.writeText(text).then(() => {
+      toast({ title: "تم النسخ" });
+    });
+  }, [toast]);
+
+  if (!loaded) {
+    return (
+      <Layout>
+        <div className="flex items-center justify-center min-h-[50vh]">
+          <Loader2 className="w-6 h-6 animate-spin text-blue-400" />
+        </div>
+      </Layout>
+    );
   }
 
   return (
     <Layout>
-      <div className="space-y-4 md:space-y-6 pb-20 md:pb-6">
-        <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h1 className="text-xl md:text-2xl font-bold flex items-center gap-2">
-              <Bot className="w-5 h-5 md:w-6 md:h-6" /> وكلاء الذكاء الاصطناعي
-            </h1>
-            <p className="text-sm text-muted-foreground">إعداد AI للردود التلقائية</p>
+      <div className="p-4 md:p-6 max-w-5xl mx-auto pb-20" dir="rtl">
+        {/* Header */}
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-gradient-to-br from-violet-500 to-blue-600 rounded-xl flex items-center justify-center">
+              <Bot className="w-5 h-5 text-white" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-white">وكلاء الذكاء الاصطناعي</h1>
+              <p className="text-xs text-gray-400">ربط AI للردود الذكية التلقائية</p>
+            </div>
           </div>
-          {config.isActive && config.provider && (
-            <div className="flex items-center gap-2 px-3 py-1.5 bg-green-500/10 border border-green-500/30 rounded-lg">
-              <CheckCircle className="w-4 h-4 text-green-400" />
-              <span className="text-sm text-green-400">AI نشط</span>
+          {isActive && provider && (
+            <div className="flex items-center gap-2 px-3 py-1.5 bg-green-500/10 border border-green-500/30 rounded-xl text-sm">
+              <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
+              <span className="text-green-400 font-medium">AI نشط</span>
             </div>
           )}
-        </header>
+        </div>
 
-        <div className="grid lg:grid-cols-3 gap-4">
-          {/* Providers List - Compact */}
-          <div className="space-y-2">
-            <h3 className="text-sm font-medium text-muted-foreground mb-3">اختر المزود</h3>
-            <div className="grid grid-cols-2 lg:grid-cols-1 gap-2">
-              {providers.map((provider) => (
-                <motion.button
-                  key={provider.id}
-                  onClick={() => selectProvider(provider)}
-                  className={`w-full p-3 rounded-lg text-right transition-all ${
-                    selectedProvider?.id === provider.id
-                      ? "bg-primary/10 border-2 border-primary"
-                      : "bg-card/50 hover:bg-card border border-white/10"
-                  }`}
-                  whileTap={{ scale: 0.98 }}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="text-xl">{provider.icon}</span>
+        <div className="grid lg:grid-cols-12 gap-5">
+          {/* ======== اختيار المزود ======== */}
+          <div className="lg:col-span-4 xl:col-span-3 space-y-2">
+            <h3 className="text-sm font-bold text-gray-400 mb-3">اختر المزود</h3>
+            <div className="space-y-1.5">
+              {PROVIDERS.map(p => {
+                const active = provider === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => selectProvider(p.id)}
+                    className={`w-full flex items-center gap-2.5 p-3 rounded-xl border transition-all text-right ${
+                      active
+                        ? `bg-gradient-to-r ${p.bg} border-opacity-60 shadow-lg`
+                        : "bg-gray-800/40 border-gray-700/40 hover:bg-gray-800/70"
+                    }`}
+                  >
+                    <span className="text-xl flex-shrink-0">{p.icon}</span>
                     <div className="flex-1 min-w-0">
-                      <div className="font-medium text-sm truncate">{provider.displayName}</div>
+                      <div className={`text-sm font-semibold ${active ? p.color : "text-white"}`}>{p.name}</div>
+                      <div className="text-[10px] text-gray-500 truncate">{p.desc}</div>
                     </div>
-                    {provider.isConfigured && (
-                      <CheckCircle className="w-4 h-4 text-green-500 flex-shrink-0" />
-                    )}
-                  </div>
-                </motion.button>
-              ))}
+                    {active && apiKey && <CheckCircle className="w-4 h-4 text-green-400 flex-shrink-0" />}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Configuration Panel */}
-          <div className="lg:col-span-2">
-            {selectedProvider ? (
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="bg-card/50 border border-white/10 rounded-xl p-4 md:p-6 space-y-4"
-              >
-                {/* Header */}
-                <div className="flex items-center justify-between pb-3 border-b border-white/10">
-                  <div className="flex items-center gap-2">
-                    <span className="text-2xl">{selectedProvider.icon}</span>
-                    <h3 className="text-lg font-semibold">{selectedProvider.displayName}</h3>
+          {/* ======== إعدادات المزود ======== */}
+          <div className="lg:col-span-8 xl:col-span-9">
+            {!prov ? (
+              <div className="flex flex-col items-center justify-center py-20 text-gray-500">
+                <Sparkles className="w-14 h-14 mb-3 opacity-20" />
+                <p className="text-base font-medium">اختر مزود AI من القائمة</p>
+                <p className="text-xs mt-1">أدخل مفتاح API وابدأ باستخدام الردود الذكية</p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+
+                {/* رأس المزود */}
+                <div className="bg-gray-800/50 rounded-2xl border border-gray-700/50 p-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <span className="text-3xl">{prov.icon}</span>
+                      <div>
+                        <h3 className="text-lg font-bold text-white">{prov.name}</h3>
+                        <p className="text-xs text-gray-400">{prov.desc}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {prov.helpUrl && (
+                        <a href={prov.helpUrl} target="_blank" rel="noreferrer" className="p-2 text-gray-500 hover:text-blue-400 transition-colors" title="احصل على مفتاح API">
+                          <ExternalLink className="w-4 h-4" />
+                        </a>
+                      )}
+                      <label className="flex items-center gap-2 bg-gray-700/40 rounded-xl px-3 py-1.5 cursor-pointer">
+                        <span className="text-xs text-gray-400">{isActive ? "مفعل" : "معطل"}</span>
+                        <div className={`w-9 h-5 rounded-full transition-colors flex items-center p-0.5 ${isActive ? "bg-green-500" : "bg-gray-600"}`}
+                          onClick={() => setIsActive(!isActive)}>
+                          <div className={`w-4 h-4 bg-white rounded-full transition-transform ${isActive ? "translate-x-0" : "translate-x-4"}`} />
+                        </div>
+                      </label>
+                    </div>
                   </div>
-                  <label className="flex items-center gap-2 cursor-pointer bg-white/5 px-3 py-1.5 rounded-lg">
-                    <span className="text-sm">{config.isActive ? "مفعل" : "معطل"}</span>
-                    <input
-                      type="checkbox"
-                      checked={config.isActive}
-                      onChange={(e) => setConfig({ ...config, isActive: e.target.checked })}
-                      className="w-4 h-4 rounded"
-                    />
-                  </label>
                 </div>
 
-                {/* API Key - Different UI for Copilot */}
-                {selectedProvider.name === "copilot" ? (
-                  <div className="space-y-3">
-                    <div className="p-4 bg-gradient-to-br from-[#161b22]/80 to-[#0d1117]/80 border border-[#30363d] rounded-xl">
-                      <div className="flex items-center gap-3 mb-3">
-                        <div className="w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center">
-                          <svg className="w-6 h-6" viewBox="0 0 16 16" fill="currentColor">
-                            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
-                          </svg>
-                        </div>
-                        <div>
-                          <h4 className="font-medium">مصادقة GitHub Copilot</h4>
-                          <p className="text-xs text-muted-foreground">اتصل بحساب GitHub للوصول إلى Copilot</p>
-                        </div>
-                      </div>
-                      
-                      {config.apiKey ? (
-                        <div className="flex items-center justify-between p-3 bg-green-500/10 border border-green-500/30 rounded-lg">
-                          <div className="flex items-center gap-2">
-                            <CheckCircle className="w-4 h-4 text-green-500" />
-                            <span className="text-sm text-green-400">تم الاتصال بنجاح</span>
-                          </div>
-                          <button
-                            onClick={() => setConfig({ ...config, apiKey: "" })}
-                            className="text-xs text-red-400 hover:underline"
-                          >
-                            قطع الاتصال
+                {/* مفتاح API / مصادقة Copilot */}
+                <div className="bg-gray-800/50 rounded-2xl border border-gray-700/50 p-4 space-y-3">
+                  {prov.authType === "copilot" ? (
+                    <CopilotAuth
+                      state={copilotState}
+                      deviceCode={deviceCode}
+                      apiKey={apiKey}
+                      onStart={startCopilotAuth}
+                      onCopy={copyToClipboard}
+                      onDisconnect={() => { setApiKey(""); setCopilotState("idle"); }}
+                    />
+                  ) : (
+                    <>
+                      <div>
+                        <label className={LABEL}>
+                          <Key className="w-3.5 h-3.5 inline ml-1" /> مفتاح API
+                          {prov.helpUrl && (
+                            <a href={prov.helpUrl} target="_blank" rel="noreferrer" className="text-blue-400 hover:underline mr-2 font-normal">
+                              احصل على المفتاح ←
+                            </a>
+                          )}
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showKey ? "text" : "password"}
+                            value={apiKey}
+                            onChange={e => setApiKey(e.target.value)}
+                            placeholder={prov.apiKeyPlaceholder}
+                            className={`${INPUT} pl-10`}
+                            dir="ltr"
+                          />
+                          <button onClick={() => setShowKey(!showKey)} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white">
+                            {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </button>
                         </div>
-                      ) : (
-                        <button
-                          onClick={() => {
-                            // GitHub OAuth flow
-                            const clientId = import.meta.env.VITE_GITHUB_CLIENT_ID || "";
-                            if (!clientId) {
-                              toast({ 
-                                title: "خطأ في الإعدادات", 
-                                description: "يرجى إعداد GITHUB_CLIENT_ID في ملف .env",
-                                variant: "destructive" 
-                              });
-                              return;
-                            }
-                            const redirectUri = `${window.location.origin}/api/auth/github/callback`;
-                            const scope = "copilot";
-                            const authUrl = `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${scope}`;
-                            window.location.href = authUrl;
-                          }}
-                          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-[#238636] hover:bg-[#2ea043] text-white rounded-lg font-medium transition-colors"
-                        >
-                          <svg className="w-5 h-5" viewBox="0 0 16 16" fill="currentColor">
-                            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
-                          </svg>
-                          تسجيل الدخول عبر GitHub
-                        </button>
+                      </div>
+
+                      {/* عنوان API المخصص */}
+                      {prov.id === "custom" && (
+                        <div>
+                          <label className={LABEL}><Globe className="w-3.5 h-3.5 inline ml-1" /> عنوان API</label>
+                          <input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} className={INPUT} placeholder="http://localhost:11434/v1" dir="ltr" />
+                        </div>
                       )}
-                    </div>
-                    
-                    <p className="text-xs text-muted-foreground text-center">
-                      يتطلب اشتراك GitHub Copilot نشط
-                    </p>
-                  </div>
-                ) : (
-                  <div>
-                    <label className="text-sm font-medium flex items-center gap-2 mb-1.5">
-                      <Key className="w-4 h-4" /> مفتاح API
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showApiKey ? "text" : "password"}
-                        value={config.apiKey}
-                        onChange={(e) => setConfig({ ...config, apiKey: e.target.value })}
-                        placeholder="sk-..."
-                        className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2.5 pr-10 text-sm"
-                        dir="ltr"
-                      />
+                    </>
+                  )}
+                </div>
+
+                {/* اختيار النموذج */}
+                <div className="bg-gray-800/50 rounded-2xl border border-gray-700/50 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className={`${LABEL} mb-0`}><Cpu className="w-3.5 h-3.5 inline ml-1" /> النموذج</label>
+                    {prov.canFetchModels && apiKey && !apiKey.startsWith("•") && (
                       <button
-                        onClick={() => setShowApiKey(!showApiKey)}
-                        className="absolute left-2 top-1/2 -translate-y-1/2 p-1 hover:bg-white/10 rounded"
+                        onClick={fetchModels}
+                        disabled={fetchingModels}
+                        className="flex items-center gap-1 px-2.5 py-1 bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 rounded-lg text-[11px] font-medium transition-colors disabled:opacity-50"
                       >
-                        {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        {fetchingModels ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                        جلب النماذج
                       </button>
-                    </div>
+                    )}
                   </div>
-                )}
 
-                {/* Base URL - Collapsible for standard providers */}
-                {selectedProvider.name === "custom" && (
-                  <div>
-                    <label className="text-sm font-medium flex items-center gap-2 mb-1.5">
-                      <Globe className="w-4 h-4" /> عنوان API
-                    </label>
-                    <input
-                      type="text"
-                      value={config.baseUrl}
-                      onChange={(e) => setConfig({ ...config, baseUrl: e.target.value })}
-                      placeholder="http://localhost:11434/v1"
-                      className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2.5 text-sm"
-                      dir="ltr"
-                    />
-                  </div>
-                )}
-
-                {/* Model Selection */}
-                <div>
-                  <label className="text-sm font-medium flex items-center gap-2 mb-1.5">
-                    <Cpu className="w-4 h-4" /> النموذج
-                  </label>
-                  {selectedProvider.models.length > 0 ? (
-                    <select
-                      value={config.model}
-                      onChange={(e) => setConfig({ ...config, model: e.target.value })}
-                      className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2.5 text-sm"
-                    >
-                      {selectedProvider.models.map((model) => (
-                        <option key={model} value={model}>{model}</option>
+                  {models.length > 0 ? (
+                    <select value={model} onChange={e => setModel(e.target.value)} className={INPUT}>
+                      {models.map(m => (
+                        <option key={m.id} value={m.id}>{m.name || m.id}</option>
                       ))}
                     </select>
                   ) : (
                     <input
-                      type="text"
-                      value={customModel}
-                      onChange={(e) => {
-                        setCustomModel(e.target.value);
-                        setConfig({ ...config, model: e.target.value });
-                      }}
-                      placeholder="llama2, mistral, etc."
-                      className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2.5 text-sm"
+                      value={customModel || model}
+                      onChange={e => { setCustomModel(e.target.value); setModel(e.target.value); }}
+                      className={INPUT}
+                      placeholder="اسم النموذج — مثال: llama2, mistral"
+                      dir="ltr"
                     />
+                  )}
+
+                  {model && (
+                    <p className="text-[10px] text-gray-500">النموذج المحدد: <span className="text-gray-300 font-mono">{model}</span></p>
                   )}
                 </div>
 
-                {/* Settings in a row */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-sm font-medium mb-1.5 block">Max Tokens</label>
-                    <input
-                      type="number"
-                      value={config.maxTokens}
-                      onChange={(e) => setConfig({ ...config, maxTokens: Number(e.target.value) })}
-                      className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium mb-1.5 block">Temperature</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      min="0"
-                      max="1"
-                      value={config.temperature}
-                      onChange={(e) => setConfig({ ...config, temperature: Number(e.target.value) })}
-                      className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm"
-                    />
-                  </div>
-                </div>
-
-                {/* System Prompt */}
-                <div>
-                  <label className="text-sm font-medium mb-1.5 block">تعليمات النظام (System Prompt)</label>
+                {/* تعليمات النظام */}
+                <div className="bg-gray-800/50 rounded-2xl border border-gray-700/50 p-4">
+                  <label className={LABEL}><MessageSquare className="w-3.5 h-3.5 inline ml-1" /> تعليمات النظام (System Prompt)</label>
                   <textarea
-                    value={config.systemPrompt}
-                    onChange={(e) => setConfig({ ...config, systemPrompt: e.target.value })}
+                    value={systemPrompt}
+                    onChange={e => setSystemPrompt(e.target.value)}
                     rows={3}
-                    className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm resize-none"
-                    placeholder="أنت مساعد ذكي..."
+                    className={`${INPUT} resize-none`}
+                    placeholder="أنت مساعد ذكي ومفيد..."
                   />
+                  <p className="text-[10px] text-gray-500 mt-1">يحدد شخصية وسلوك الـ AI عند الرد على الرسائل</p>
                 </div>
 
-                {/* Actions */}
-                <div className="flex items-center gap-2 pt-3 border-t border-white/10">
+                {/* إعدادات متقدمة */}
+                <div className="bg-gray-800/50 rounded-2xl border border-gray-700/50">
+                  <button
+                    onClick={() => setShowAdvanced(!showAdvanced)}
+                    className="w-full flex items-center justify-between p-4 text-sm text-gray-400 hover:text-white transition-colors"
+                  >
+                    <span className="flex items-center gap-2"><Settings className="w-4 h-4" /> إعدادات متقدمة</span>
+                    {showAdvanced ? <ChavronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  </button>
+                  <AnimatePresence>
+                    {showAdvanced && (
+                      <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
+                        <div className="px-4 pb-4 space-y-3 border-t border-gray-700/30 pt-3">
+                          <div className="grid grid-cols-2 gap-3">
+                            <div>
+                              <label className={LABEL}><Hash className="w-3 h-3 inline ml-1" /> Max Tokens</label>
+                              <input type="number" value={maxTokens} onChange={e => setMaxTokens(Number(e.target.value))} className={INPUT} min={50} max={16384} />
+                            </div>
+                            <div>
+                              <label className={LABEL}><Thermometer className="w-3 h-3 inline ml-1" /> Temperature</label>
+                              <input type="number" step="0.1" min="0" max="2" value={temperature} onChange={e => setTemperature(Number(e.target.value))} className={INPUT} />
+                            </div>
+                          </div>
+                          <div>
+                            <label className={LABEL}><Shield className="w-3 h-3 inline ml-1" /> رد احتياطي (عند الفشل)</label>
+                            <input value={fallback} onChange={e => setFallback(e.target.value)} className={INPUT} placeholder="عذراً، لم أتمكن من المعالجة" />
+                          </div>
+                          {prov.id !== "custom" && (
+                            <div>
+                              <label className={LABEL}><Globe className="w-3 h-3 inline ml-1" /> عنوان API (اختياري)</label>
+                              <input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} className={INPUT} placeholder={prov.baseUrl} dir="ltr" />
+                              <p className="text-[10px] text-gray-500 mt-1">اتركه فارغاً لاستخدام الافتراضي</p>
+                            </div>
+                          )}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+
+                {/* أزرار الإجراءات */}
+                <div className="flex items-center gap-2">
                   <button
                     onClick={testConnection}
-                    disabled={testing || !config.apiKey}
-                    className="flex items-center gap-2 px-4 py-2 bg-white/5 hover:bg-white/10 rounded-lg text-sm disabled:opacity-50"
+                    disabled={testing || !apiKey || apiKey.startsWith("•")}
+                    className={`${BTN} px-5 ${
+                      testResult === "success" ? "bg-green-600 text-white" :
+                      testResult === "error" ? "bg-red-600 text-white" :
+                      "bg-gray-700/60 hover:bg-gray-600 text-white"
+                    }`}
                   >
-                    {testing ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : testResult === "success" ? (
-                      <CheckCircle className="w-4 h-4 text-green-500" />
-                    ) : testResult === "error" ? (
-                      <XCircle className="w-4 h-4 text-red-500" />
-                    ) : (
-                      <TestTube className="w-4 h-4" />
-                    )}
+                    {testing ? <Loader2 className="w-4 h-4 animate-spin" /> :
+                     testResult === "success" ? <CheckCircle className="w-4 h-4" /> :
+                     testResult === "error" ? <XCircle className="w-4 h-4" /> :
+                     <TestTube className="w-4 h-4" />}
                     اختبار
                   </button>
                   <button
                     onClick={saveConfig}
-                    disabled={saving || !config.apiKey || !config.model}
-                    className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg text-sm hover:bg-primary/90 disabled:opacity-50"
+                    disabled={saving || !apiKey || !model}
+                    className={`flex-1 ${BTN} bg-blue-600 hover:bg-blue-700 text-white`}
                   >
                     {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                     حفظ الإعدادات
                   </button>
                 </div>
-              </motion.div>
-            ) : (
-              <div className="bg-card/50 border border-white/10 rounded-xl p-8 text-center">
-                <Bot className="w-12 h-12 mx-auto text-muted-foreground/30 mb-3" />
-                <p className="text-muted-foreground text-sm">اختر مزود AI من القائمة</p>
+
               </div>
             )}
           </div>
         </div>
       </div>
     </Layout>
+  );
+}
+
+// Workaround for typo autocomplete
+const ChavronUp = ChevronUp;
+
+// =======================
+// Copilot Auth Component
+// =======================
+function CopilotAuth({ state, deviceCode, apiKey, onStart, onCopy, onDisconnect }: {
+  state: "idle" | "pending" | "polling" | "ready";
+  deviceCode: { user_code: string; verification_uri: string; device_code: string; interval: number } | null;
+  apiKey: string;
+  onStart: () => void;
+  onCopy: (text: string) => void;
+  onDisconnect: () => void;
+}) {
+  return (
+    <div className="space-y-3">
+      <div className="p-4 bg-gradient-to-br from-[#161b22]/80 to-[#0d1117]/80 border border-[#30363d] rounded-xl">
+        <div className="flex items-center gap-3 mb-4">
+          <div className="w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center">
+            <svg className="w-6 h-6 text-white" viewBox="0 0 16 16" fill="currentColor">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+            </svg>
+          </div>
+          <div>
+            <h4 className="font-semibold text-white">مصادقة GitHub Copilot</h4>
+            <p className="text-xs text-gray-400">اتصال مباشر عبر Device Flow</p>
+          </div>
+        </div>
+
+        {/* حالة: متصل */}
+        {(state === "ready" || (state === "idle" && apiKey && apiKey.length > 10)) && (
+          <div className="flex items-center justify-between p-3 bg-green-500/10 border border-green-500/30 rounded-lg">
+            <div className="flex items-center gap-2">
+              <CheckCircle className="w-4 h-4 text-green-400" />
+              <span className="text-sm text-green-400 font-medium">متصل بـ GitHub Copilot</span>
+            </div>
+            <button onClick={onDisconnect} className="text-xs text-red-400 hover:underline">قطع الاتصال</button>
+          </div>
+        )}
+
+        {/* حالة: بانتظار المصادقة */}
+        {state === "polling" && deviceCode && (
+          <div className="space-y-3">
+            <div className="text-center">
+              <p className="text-sm text-gray-300 mb-2">افتح الرابط التالي وأدخل الرمز:</p>
+              <a
+                href={deviceCode.verification_uri}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-blue-400 hover:underline text-sm"
+              >
+                {deviceCode.verification_uri} <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+            <div className="flex items-center justify-center gap-3 p-3 bg-gray-800/80 rounded-lg">
+              <span className="text-2xl font-mono font-bold text-white tracking-wider">{deviceCode.user_code}</span>
+              <button onClick={() => onCopy(deviceCode.user_code)} className="p-1.5 text-gray-400 hover:text-white bg-gray-700 rounded-lg">
+                <Copy className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-center gap-2 text-amber-400 text-xs">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>بانتظار المصادقة...</span>
+            </div>
+          </div>
+        )}
+
+        {/* حالة: غير متصل */}
+        {state === "idle" && (!apiKey || apiKey.length <= 10) && (
+          <button
+            onClick={onStart}
+            className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-[#238636] hover:bg-[#2ea043] text-white rounded-lg font-medium transition-colors"
+          >
+            <svg className="w-5 h-5" viewBox="0 0 16 16" fill="currentColor">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+            </svg>
+            تسجيل الدخول عبر GitHub
+          </button>
+        )}
+
+        {/* حالة: جاري البدء */}
+        {state === "pending" && (
+          <div className="flex items-center justify-center gap-2 py-3 text-gray-400">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span className="text-sm">جاري البدء...</span>
+          </div>
+        )}
+      </div>
+      <p className="text-[10px] text-gray-500 text-center">يتطلب اشتراك GitHub Copilot نشط</p>
+    </div>
   );
 }

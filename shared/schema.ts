@@ -197,6 +197,8 @@ export const violations = mysqlTable("violations", {
 export const aiConfig = mysqlTable("ai_config", {
   id: int("id").autoincrement().primaryKey(),
   provider: varchar("provider", { length: 30 }).notNull().default("openai"),
+  apiKey: text("api_key"),
+  baseUrl: varchar("base_url", { length: 255 }),
   model: varchar("model", { length: 50 }).notNull().default("gpt-4o-mini"),
   systemPrompt: text("system_prompt").notNull(),
   temperature: varchar("temperature", { length: 10 }).notNull().default("0.7"),
@@ -338,6 +340,94 @@ export const botSettings = mysqlTable("bot_settings", {
 });
 
 // ========================
+// WORKFLOWS
+// ========================
+export const workflows = mysqlTable("workflows", {
+  id: int("id").autoincrement().primaryKey(),
+  name: varchar("name", { length: 150 }).notNull(),
+  description: text("description"),
+  trigger: varchar("trigger_type", { length: 30 }).notNull().default("keyword"),
+  triggerConfig: text("trigger_config"), // JSON: { keywords, matchType, platform, ... }
+  isActive: boolean("is_active").notNull().default(false),
+  runCount: int("run_count").notNull().default(0),
+  lastRunAt: timestamp("last_run_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const workflowSteps = mysqlTable("workflow_steps", {
+  id: int("id").autoincrement().primaryKey(),
+  workflowId: int("workflow_id").notNull().references(() => workflows.id, { onDelete: "cascade" }),
+  stepOrder: int("step_order").notNull().default(0),
+  type: varchar("type", { length: 40 }).notNull(),
+  // Types: send_message, send_image, wait_for_reply, condition, collect_input,
+  //        admin_approval, send_payment, set_variable, delay, telegram_alert,
+  //        api_call, goto_step
+  label: varchar("label", { length: 150 }),
+  config: text("config"), // JSON with step-specific configuration
+  enabled: boolean("enabled").notNull().default(true),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (t) => [
+  index("idx_wfstep_workflow").on(t.workflowId),
+]);
+
+export const workflowSessions = mysqlTable("workflow_sessions", {
+  id: int("id").autoincrement().primaryKey(),
+  workflowId: int("workflow_id").notNull().references(() => workflows.id, { onDelete: "cascade" }),
+  phone: varchar("phone", { length: 30 }).notNull(),
+  currentStepId: int("current_step_id"),
+  status: varchar("status", { length: 20 }).notNull().default("active"),
+  // Status: active, waiting_reply, waiting_approval, completed, cancelled, expired
+  variables: text("variables"), // JSON key-value store for session variables
+  startedAt: timestamp("started_at").defaultNow(),
+  lastActivityAt: timestamp("last_activity_at").defaultNow(),
+  completedAt: timestamp("completed_at"),
+  expiresAt: timestamp("expires_at"),
+}, (t) => [
+  index("idx_wfsess_phone").on(t.phone),
+  index("idx_wfsess_workflow").on(t.workflowId),
+  index("idx_wfsess_status").on(t.status),
+]);
+
+export const products = mysqlTable("products", {
+  id: int("id").autoincrement().primaryKey(),
+  name: varchar("name", { length: 200 }).notNull(),
+  description: text("description"),
+  price: varchar("price", { length: 30 }),
+  category: varchar("category", { length: 50 }),
+  imageUrl: text("image_url"),
+  isActive: boolean("is_active").notNull().default(true),
+  metadata: text("metadata"), // JSON extra data
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const orders = mysqlTable("orders", {
+  id: int("id").autoincrement().primaryKey(),
+  orderNumber: varchar("order_number", { length: 30 }).notNull().unique(),
+  phone: varchar("phone", { length: 30 }).notNull(),
+  customerName: varchar("customer_name", { length: 100 }),
+  productId: int("product_id").references(() => products.id),
+  productName: varchar("product_name", { length: 200 }),
+  quantity: int("quantity").notNull().default(1),
+  totalPrice: varchar("total_price", { length: 30 }),
+  status: varchar("status", { length: 30 }).notNull().default("pending"),
+  // Status: pending, awaiting_payment, payment_received, admin_review, approved, rejected, completed, cancelled
+  paymentMethod: varchar("payment_method", { length: 50 }),
+  paymentProof: text("payment_proof"),
+  adminNotes: text("admin_notes"),
+  workflowSessionId: int("workflow_session_id"),
+  approvedBy: int("approved_by").references(() => users.id),
+  approvedAt: timestamp("approved_at"),
+  metadata: text("metadata"), // JSON
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (t) => [
+  index("idx_order_phone").on(t.phone),
+  index("idx_order_status").on(t.status),
+]);
+
+// ========================
 // ZOD SCHEMAS — INSERT
 // ========================
 export const insertUserSchema = createInsertSchema(users).omit({ id: true, createdAt: true, updatedAt: true, lastLogin: true, loginAttempts: true, lockedUntil: true });
@@ -350,6 +440,10 @@ export const insertBlockedWordSchema = createInsertSchema(blockedWords).omit({ i
 export const insertViolationSchema = createInsertSchema(violations).omit({ id: true, createdAt: true });
 export const insertAuditLogSchema = createInsertSchema(auditLog).omit({ id: true, createdAt: true });
 export const insertScheduledMessageSchema = createInsertSchema(scheduledMessages).omit({ id: true, createdAt: true, sentAt: true, error: true });
+export const insertWorkflowSchema = createInsertSchema(workflows).omit({ id: true, createdAt: true, updatedAt: true, runCount: true, lastRunAt: true });
+export const insertWorkflowStepSchema = createInsertSchema(workflowSteps).omit({ id: true, createdAt: true });
+export const insertProductSchema = createInsertSchema(products).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertOrderSchema = createInsertSchema(orders).omit({ id: true, createdAt: true, updatedAt: true });
 
 // ========================
 // ZOD SCHEMAS — UPDATE (whitelisted fields only)
@@ -425,10 +519,12 @@ export const updateBlockedWordSchema = z.object({
 
 export const updateAiConfigSchema = z.object({
   provider: z.string().max(30).optional(),
+  apiKey: z.string().optional().nullable(),
+  baseUrl: z.string().max(255).optional().nullable(),
   model: z.string().max(50).optional(),
   systemPrompt: z.string().min(1).optional(),
   temperature: z.string().max(10).optional(),
-  maxTokens: z.number().int().min(50).max(4096).optional(),
+  maxTokens: z.number().int().min(50).max(16384).optional(),
   isActive: z.boolean().optional(),
   fallbackResponse: z.string().min(1).optional(),
 }).strict();
@@ -552,6 +648,41 @@ export type ScheduledMessage = typeof scheduledMessages.$inferSelect;
 export type AutoReplyScheduleType = typeof autoReplySchedule.$inferSelect;
 export type BotSettingsType = typeof botSettings.$inferSelect;
 export type TelegramForwardLogType = typeof telegramForwardLog.$inferSelect;
+export type WorkflowType = typeof workflows.$inferSelect;
+export type WorkflowStepType = typeof workflowSteps.$inferSelect;
+export type WorkflowSessionType = typeof workflowSessions.$inferSelect;
+export type ProductType = typeof products.$inferSelect;
+export type OrderType = typeof orders.$inferSelect;
+export type InsertWorkflow = z.infer<typeof insertWorkflowSchema>;
+export type InsertWorkflowStep = z.infer<typeof insertWorkflowStepSchema>;
+export type InsertProduct = z.infer<typeof insertProductSchema>;
+export type InsertOrder = z.infer<typeof insertOrderSchema>;
+
+export const updateWorkflowSchema = z.object({
+  name: z.string().min(1).max(150).optional(),
+  description: z.string().nullable().optional(),
+  trigger: z.string().max(30).optional(),
+  triggerConfig: z.string().nullable().optional(),
+  isActive: z.boolean().optional(),
+}).strict();
+
+export const updateProductSchema = z.object({
+  name: z.string().min(1).max(200).optional(),
+  description: z.string().nullable().optional(),
+  price: z.string().max(30).nullable().optional(),
+  category: z.string().max(50).nullable().optional(),
+  imageUrl: z.string().nullable().optional(),
+  isActive: z.boolean().optional(),
+  metadata: z.string().nullable().optional(),
+}).strict();
+
+export const updateOrderSchema = z.object({
+  status: z.string().max(30).optional(),
+  paymentMethod: z.string().max(50).nullable().optional(),
+  paymentProof: z.string().nullable().optional(),
+  adminNotes: z.string().nullable().optional(),
+  approvedBy: z.number().int().nullable().optional(),
+}).strict();
 
 export type WebhookRequest = {
   webhook_id: string;
