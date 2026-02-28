@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Layout } from "@/components/layout";
 import { useContacts } from "@/hooks/use-api";
-import { Send, Users, CheckCircle, XCircle, Loader2, Clock, Filter } from "lucide-react";
+import { Send, Users, CheckCircle, XCircle, Loader2, Clock, Filter, Timer, Shield, AlertTriangle } from "lucide-react";
 import { motion } from "framer-motion";
 
 interface BroadcastResult {
@@ -20,6 +20,10 @@ export default function BroadcastPage() {
   const [result, setResult] = useState<BroadcastResult | null>(null);
   const [scheduled, setScheduled] = useState(false);
   const [scheduleTime, setScheduleTime] = useState("");
+  
+  // إعدادات الحماية من الحظر
+  const [delayBetweenMessages, setDelayBetweenMessages] = useState(5); // ثواني
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const filteredContacts = contacts.filter((c: any) => {
     if (c.isBlocked) return false;
@@ -27,6 +31,9 @@ export default function BroadcastPage() {
     if (filter === "normal") return c.category === "normal";
     return true;
   });
+
+  // حساب الوقت المتوقع للانتهاء
+  const estimatedTime = Math.ceil((selectedContacts.length * delayBetweenMessages) / 60);
 
   function toggleContact(phone: string) {
     setSelectedContacts((prev) =>
@@ -49,21 +56,54 @@ export default function BroadcastPage() {
     setResult(null);
 
     try {
-      const res = await fetch("/api/whatsapp/broadcast", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          contacts: selectedContacts,
-          message: message.trim(),
-        }),
-      });
+      // Get contact IDs from phone numbers
+      const contactIds = contacts
+        .filter((c: any) => selectedContacts.includes(c.phone))
+        .map((c: any) => c.id);
 
-      const data = await res.json();
-      if (data.success) {
-        setResult(data.results);
+      if (scheduled && scheduleTime) {
+        // Use queue for scheduled broadcast
+        const res = await fetch("/api/queue/schedule-broadcast", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            contactIds,
+            content: message.trim(),
+            scheduledAt: new Date(scheduleTime).toISOString(),
+            delayBetweenMessages: delayBetweenMessages * 1000, // Convert to ms
+          }),
+        });
+
+        const data = await res.json();
+        if (data.success) {
+          alert(`✅ تمت جدولة الإرسال بنجاح!\nرقم المهمة: ${data.jobId}`);
+          setMessage("");
+          setSelectedContacts([]);
+          setScheduled(false);
+          setScheduleTime("");
+        } else {
+          alert("فشلت الجدولة: " + (data.message || data.error));
+        }
       } else {
-        alert("فشل الإرسال: " + data.error);
+        // Send immediately via broadcast API
+        const res = await fetch("/api/whatsapp/broadcast", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            contacts: selectedContacts,
+            message: message.trim(),
+            delayBetweenMessages: delayBetweenMessages * 1000,
+          }),
+        });
+
+        const data = await res.json();
+        if (data.success) {
+          setResult(data.results);
+        } else {
+          alert("فشل الإرسال: " + data.error);
+        }
       }
     } catch (error: any) {
       alert("خطأ: " + error.message);
@@ -210,8 +250,72 @@ export default function BroadcastPage() {
                   type="datetime-local"
                   value={scheduleTime}
                   onChange={(e) => setScheduleTime(e.target.value)}
+                  min={new Date().toISOString().slice(0, 16)}
                   className="mt-4 w-full bg-black/30 border border-white/10 rounded-lg px-4 py-2"
                 />
+              )}
+            </div>
+
+            {/* إعدادات الحماية من الحظر */}
+            <div className="bg-card/40 border border-white/10 rounded-xl p-6">
+              <button 
+                onClick={() => setShowAdvanced(!showAdvanced)}
+                className="w-full flex items-center justify-between"
+              >
+                <div className="flex items-center gap-2">
+                  <Shield className="w-5 h-5 text-yellow-400" />
+                  <span className="font-medium">إعدادات الحماية من الحظر</span>
+                </div>
+                <span className="text-muted-foreground text-sm">{showAdvanced ? "▲" : "▼"}</span>
+              </button>
+
+              {showAdvanced && (
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <label className="block text-sm font-medium mb-2">
+                      <Timer className="w-4 h-4 inline ml-1" />
+                      التأخير بين كل رسالة (بالثواني)
+                    </label>
+                    <div className="flex items-center gap-4">
+                      <input
+                        type="range"
+                        min="1"
+                        max="30"
+                        value={delayBetweenMessages}
+                        onChange={(e) => setDelayBetweenMessages(Number(e.target.value))}
+                        className="flex-1"
+                      />
+                      <span className="w-12 text-center font-mono bg-black/30 rounded px-2 py-1">
+                        {delayBetweenMessages}ث
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-xs text-muted-foreground mt-1">
+                      <span>سريع (خطر)</span>
+                      <span>آمن</span>
+                    </div>
+                  </div>
+
+                  {delayBetweenMessages < 3 && (
+                    <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-lg flex items-start gap-2">
+                      <AlertTriangle className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" />
+                      <div>
+                        <p className="text-sm text-red-400 font-medium">تحذير!</p>
+                        <p className="text-xs text-muted-foreground">
+                          التأخير القصير قد يؤدي لحظر الرقم من WhatsApp. يُنصح بـ 5 ثواني أو أكثر.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedContacts.length > 0 && (
+                    <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg">
+                      <p className="text-sm text-blue-400">
+                        <Clock className="w-4 h-4 inline ml-1" />
+                        الوقت المتوقع للانتهاء: <span className="font-bold">{estimatedTime > 0 ? `~${estimatedTime} دقيقة` : "أقل من دقيقة"}</span>
+                      </p>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 
@@ -219,7 +323,7 @@ export default function BroadcastPage() {
             <button
               onClick={sendBroadcast}
               disabled={sending || selectedContacts.length === 0 || !message.trim()}
-              className="w-full bg-primary hover:bg-primary/90 text-primary-foreground py-3 rounded-xl flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full py-4 bg-gradient-to-r from-primary to-primary/80 hover:from-primary/90 hover:to-primary/70 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl font-semibold transition-all duration-200 flex items-center justify-center gap-2"
             >
               {sending ? (
                 <>

@@ -1,4 +1,4 @@
-import { pgTable, text, serial, timestamp, boolean, integer, jsonb } from "drizzle-orm/pg-core";
+import { mysqlTable, varchar, timestamp, boolean, int, json, text, index } from "drizzle-orm/mysql-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { sql } from "drizzle-orm";
@@ -6,87 +6,97 @@ import { sql } from "drizzle-orm";
 // ========================
 // USERS & AUTH
 // ========================
-export const users = pgTable("users", {
-  id: serial("id").primaryKey(),
-  username: text("username").notNull().unique(),
-  password: text("password").notNull(),
-  displayName: text("display_name").notNull(),
-  role: text("role").notNull().default("viewer"), // super_admin, admin, moderator, viewer
+export const users = mysqlTable("users", {
+  id: int("id").autoincrement().primaryKey(),
+  username: varchar("username", { length: 100 }).notNull().unique(),
+  password: varchar("password", { length: 255 }).notNull(),
+  displayName: varchar("display_name", { length: 100 }).notNull(),
+  role: varchar("role", { length: 30 }).notNull().default("viewer"),
   isActive: boolean("is_active").notNull().default(true),
   lastLogin: timestamp("last_login"),
-  loginAttempts: integer("login_attempts").notNull().default(0),
+  loginAttempts: int("login_attempts").notNull().default(0),
   lockedUntil: timestamp("locked_until"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
-export const auditLog = pgTable("audit_log", {
-  id: serial("id").primaryKey(),
-  userId: integer("user_id").references(() => users.id),
-  action: text("action").notNull(),
-  target: text("target"),
+export const auditLog = mysqlTable("audit_log", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("user_id").references(() => users.id),
+  action: varchar("action", { length: 100 }).notNull(),
+  target: varchar("target", { length: 255 }),
   details: text("details"),
-  ipAddress: text("ip_address"),
+  ipAddress: varchar("ip_address", { length: 45 }),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => [
+  index("idx_audit_user").on(t.userId),
+]);
 
 // ========================
-// MESSAGES (enhanced)
+// MESSAGES
 // ========================
-export const messages = pgTable("messages", {
-  id: serial("id").primaryKey(),
-  messageId: text("message_id").notNull().unique(),
-  webhookId: text("webhook_id").notNull(),
-  senderName: text("sender_name"),
-  senderPhone: text("sender_phone"),
-  senderPlatform: text("sender_platform").notNull(),
+export const messages = mysqlTable("messages", {
+  id: int("id").autoincrement().primaryKey(),
+  messageId: varchar("message_id", { length: 100 }).notNull().unique(),
+  webhookId: varchar("webhook_id", { length: 100 }).notNull(),
+  senderName: varchar("sender_name", { length: 100 }),
+  senderPhone: varchar("sender_phone", { length: 30 }),
+  senderPlatform: varchar("sender_platform", { length: 30 }).notNull(),
   content: text("content").notNull(),
-  messageType: text("message_type").notNull().default("text"),
-  status: text("status").notNull().default("processing"),
+  messageType: varchar("message_type", { length: 30 }).notNull().default("text"),
+  status: varchar("status", { length: 30 }).notNull().default("processing"),
   aiResponse: text("ai_response"),
-  responseMethod: text("response_method"),
-  matchedRuleId: integer("matched_rule_id"),
-  conversationId: text("conversation_id"),
+  responseMethod: varchar("response_method", { length: 50 }),
+  matchedRuleId: int("matched_rule_id"),
+  conversationId: varchar("conversation_id", { length: 100 }),
   isGroup: boolean("is_group").notNull().default(false),
-  groupName: text("group_name"),
-  metadata: jsonb("metadata"),
+  groupName: varchar("group_name", { length: 255 }),
+  metadata: json("metadata"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => [
+  index("idx_msg_phone").on(t.senderPhone),
+  index("idx_msg_status").on(t.status),
+  index("idx_msg_created").on(t.createdAt),
+  index("idx_msg_platform").on(t.senderPlatform),
+]);
 
 // ========================
 // CONTACTS
 // ========================
-export const contacts = pgTable("contacts", {
-  id: serial("id").primaryKey(),
-  phone: text("phone").notNull().unique(),
-  name: text("name"),
-  platform: text("platform").notNull().default("whatsapp"),
-  category: text("category").notNull().default("normal"),
+export const contacts = mysqlTable("contacts", {
+  id: int("id").autoincrement().primaryKey(),
+  phone: varchar("phone", { length: 30 }).notNull().unique(),
+  name: varchar("name", { length: 100 }),
+  platform: varchar("platform", { length: 30 }).notNull().default("whatsapp"),
+  category: varchar("category", { length: 30 }).notNull().default("normal"),
   tags: text("tags"),
   notes: text("notes"),
-  totalMessages: integer("total_messages").notNull().default(0),
+  totalMessages: int("total_messages").notNull().default(0),
   lastMessageAt: timestamp("last_message_at"),
   isBlocked: boolean("is_blocked").notNull().default(false),
   blockReason: text("block_reason"),
   blockedAt: timestamp("blocked_at"),
   blockExpiresAt: timestamp("block_expires_at"),
-  warnings: integer("warnings").notNull().default(0),
+  warnings: int("warnings").notNull().default(0),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
-});
+}, (t) => [
+  index("idx_contact_phone").on(t.phone),
+  index("idx_contact_blocked").on(t.isBlocked),
+]);
 
 // ========================
-// GROUPS
+// GROUPS (table name "groups_table" to avoid MySQL reserved word)
 // ========================
-export const groups = pgTable("groups", {
-  id: serial("id").primaryKey(),
-  groupId: text("group_id").notNull().unique(),
-  name: text("name").notNull(),
-  platform: text("platform").notNull().default("whatsapp"),
+export const groups = mysqlTable("groups_table", {
+  id: int("id").autoincrement().primaryKey(),
+  groupId: varchar("group_id", { length: 100 }).notNull().unique(),
+  name: varchar("name", { length: 255 }).notNull(),
+  platform: varchar("platform", { length: 30 }).notNull().default("whatsapp"),
   isActive: boolean("is_active").notNull().default(true),
-  replyMode: text("reply_mode").notNull().default("all"),
+  replyMode: varchar("reply_mode", { length: 30 }).notNull().default("all"),
   customPrompt: text("custom_prompt"),
-  totalMessages: integer("total_messages").notNull().default(0),
+  totalMessages: int("total_messages").notNull().default(0),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
@@ -94,36 +104,38 @@ export const groups = pgTable("groups", {
 // ========================
 // KEYWORD RULES
 // ========================
-export const keywordRules = pgTable("keyword_rules", {
-  id: serial("id").primaryKey(),
-  name: text("name").notNull(),
+export const keywordRules = mysqlTable("keyword_rules", {
+  id: int("id").autoincrement().primaryKey(),
+  name: varchar("name", { length: 100 }).notNull(),
   isActive: boolean("is_active").notNull().default(true),
-  priority: integer("priority").notNull().default(0),
-  matchType: text("match_type").notNull().default("contains"),
+  priority: int("priority").notNull().default(0),
+  matchType: varchar("match_type", { length: 30 }).notNull().default("contains"),
   matchValue: text("match_value").notNull(),
   caseSensitive: boolean("case_sensitive").notNull().default(false),
-  action: text("action").notNull().default("reply_text"),
+  action: varchar("action", { length: 30 }).notNull().default("reply_text"),
   responseText: text("response_text"),
-  templateId: integer("template_id"),
-  platform: text("platform"),
+  templateId: int("template_id"),
+  platform: varchar("platform", { length: 30 }),
   applyToGroups: boolean("apply_to_groups").notNull().default(true),
   applyToPrivate: boolean("apply_to_private").notNull().default(true),
-  hitCount: integer("hit_count").notNull().default(0),
+  hitCount: int("hit_count").notNull().default(0),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
-});
+}, (t) => [
+  index("idx_rules_active").on(t.isActive),
+]);
 
 // ========================
 // TEMPLATES
 // ========================
-export const templates = pgTable("templates", {
-  id: serial("id").primaryKey(),
-  name: text("name").notNull().unique(),
+export const templates = mysqlTable("templates", {
+  id: int("id").autoincrement().primaryKey(),
+  name: varchar("name", { length: 100 }).notNull().unique(),
   content: text("content").notNull(),
-  category: text("category").notNull().default("general"),
+  category: varchar("category", { length: 50 }).notNull().default("general"),
   variables: text("variables"),
   isActive: boolean("is_active").notNull().default(true),
-  usageCount: integer("usage_count").notNull().default(0),
+  usageCount: int("usage_count").notNull().default(0),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
@@ -131,45 +143,47 @@ export const templates = pgTable("templates", {
 // ========================
 // BLOCKED WORDS
 // ========================
-export const blockedWords = pgTable("blocked_words", {
-  id: serial("id").primaryKey(),
-  word: text("word").notNull(),
-  matchType: text("match_type").notNull().default("contains"),
-  severity: text("severity").notNull().default("medium"),
-  action: text("action").notNull().default("warn"),
+export const blockedWords = mysqlTable("blocked_words", {
+  id: int("id").autoincrement().primaryKey(),
+  word: varchar("word", { length: 255 }).notNull(),
+  matchType: varchar("match_type", { length: 30 }).notNull().default("contains"),
+  severity: varchar("severity", { length: 20 }).notNull().default("medium"),
+  action: varchar("action", { length: 30 }).notNull().default("warn"),
   isActive: boolean("is_active").notNull().default(true),
-  hitCount: integer("hit_count").notNull().default(0),
+  hitCount: int("hit_count").notNull().default(0),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
 // ========================
 // VIOLATIONS LOG
 // ========================
-export const violations = pgTable("violations", {
-  id: serial("id").primaryKey(),
-  contactPhone: text("contact_phone"),
-  contactName: text("contact_name"),
-  platform: text("platform"),
+export const violations = mysqlTable("violations", {
+  id: int("id").autoincrement().primaryKey(),
+  contactPhone: varchar("contact_phone", { length: 30 }),
+  contactName: varchar("contact_name", { length: 100 }),
+  platform: varchar("platform", { length: 30 }),
   messageContent: text("message_content"),
-  violationType: text("violation_type").notNull(),
-  matchedWord: text("matched_word"),
-  severity: text("severity").notNull().default("medium"),
-  actionTaken: text("action_taken").notNull(),
+  violationType: varchar("violation_type", { length: 50 }).notNull(),
+  matchedWord: varchar("matched_word", { length: 255 }),
+  severity: varchar("severity", { length: 20 }).notNull().default("medium"),
+  actionTaken: varchar("action_taken", { length: 50 }).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => [
+  index("idx_violation_phone").on(t.contactPhone),
+]);
 
 // ========================
 // AI CONFIG
 // ========================
-export const aiConfig = pgTable("ai_config", {
-  id: serial("id").primaryKey(),
-  provider: text("provider").notNull().default("openai"),
-  model: text("model").notNull().default("gpt-4o-mini"),
-  systemPrompt: text("system_prompt").notNull().default("You are a helpful, professional customer support AI. Respond concisely."),
-  temperature: text("temperature").notNull().default("0.7"),
-  maxTokens: integer("max_tokens").notNull().default(500),
+export const aiConfig = mysqlTable("ai_config", {
+  id: int("id").autoincrement().primaryKey(),
+  provider: varchar("provider", { length: 30 }).notNull().default("openai"),
+  model: varchar("model", { length: 50 }).notNull().default("gpt-4o-mini"),
+  systemPrompt: text("system_prompt").notNull(),
+  temperature: varchar("temperature", { length: 10 }).notNull().default("0.7"),
+  maxTokens: int("max_tokens").notNull().default(500),
   isActive: boolean("is_active").notNull().default(true),
-  fallbackResponse: text("fallback_response").notNull().default("عذراً، لا أستطيع معالجة طلبك حالياً. سيتم تحويلك لأحد المختصين."),
+  fallbackResponse: text("fallback_response").notNull(),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
@@ -177,15 +191,15 @@ export const aiConfig = pgTable("ai_config", {
 // ========================
 // ANTI-SPAM CONFIG
 // ========================
-export const antiSpamConfig = pgTable("anti_spam_config", {
-  id: serial("id").primaryKey(),
+export const antiSpamConfig = mysqlTable("anti_spam_config", {
+  id: int("id").autoincrement().primaryKey(),
   isActive: boolean("is_active").notNull().default(true),
-  maxMessagesPerMinute: integer("max_messages_per_minute").notNull().default(10),
-  maxMessagesPerHour: integer("max_messages_per_hour").notNull().default(100),
-  duplicateMessageWindow: integer("duplicate_message_window").notNull().default(60),
-  maxMessageLength: integer("max_message_length").notNull().default(5000),
-  blockDuration: integer("block_duration").notNull().default(3600),
-  warningsBeforeBlock: integer("warnings_before_block").notNull().default(3),
+  maxMessagesPerMinute: int("max_messages_per_minute").notNull().default(10),
+  maxMessagesPerHour: int("max_messages_per_hour").notNull().default(100),
+  duplicateMessageWindow: int("duplicate_message_window").notNull().default(60),
+  maxMessageLength: int("max_message_length").notNull().default(5000),
+  blockDuration: int("block_duration").notNull().default(3600),
+  warningsBeforeBlock: int("warnings_before_block").notNull().default(3),
   blockLinksFromUnknown: boolean("block_links_from_unknown").notNull().default(false),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
@@ -193,11 +207,11 @@ export const antiSpamConfig = pgTable("anti_spam_config", {
 // ========================
 // WHATSAPP SESSIONS
 // ========================
-export const whatsappSessions = pgTable("whatsapp_sessions", {
-  id: serial("id").primaryKey(),
-  sessionName: text("session_name").notNull().unique(),
-  phoneNumber: text("phone_number"),
-  status: text("status").notNull().default("disconnected"),
+export const whatsappSessions = mysqlTable("whatsapp_sessions", {
+  id: int("id").autoincrement().primaryKey(),
+  sessionName: varchar("session_name", { length: 100 }).notNull().unique(),
+  phoneNumber: varchar("phone_number", { length: 30 }),
+  status: varchar("status", { length: 30 }).notNull().default("disconnected"),
   qrCode: text("qr_code"),
   sessionData: text("session_data"),
   isDefault: boolean("is_default").notNull().default(false),
@@ -208,52 +222,94 @@ export const whatsappSessions = pgTable("whatsapp_sessions", {
 // ========================
 // TELEGRAM BOT CONFIG
 // ========================
-export const telegramConfig = pgTable("telegram_config", {
-  id: serial("id").primaryKey(),
-  botToken: text("bot_token"),
+export const telegramConfig = mysqlTable("telegram_config", {
+  id: int("id").autoincrement().primaryKey(),
+  botToken: varchar("bot_token", { length: 255 }),
+  adminChatId: varchar("admin_chat_id", { length: 50 }),
   adminChatIds: text("admin_chat_ids"),
   isActive: boolean("is_active").notNull().default(false),
   notifyOnNewMessage: boolean("notify_on_new_message").notNull().default(true),
   notifyOnError: boolean("notify_on_error").notNull().default(true),
   notifyOnBlock: boolean("notify_on_block").notNull().default(true),
+  forwardEnabled: boolean("forward_enabled").notNull().default(false),
+  forwardKeywords: text("forward_keywords"),
+  forwardAllMessages: boolean("forward_all_messages").notNull().default(false),
+  includeContactInfo: boolean("include_contact_info").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
 // ========================
+// TELEGRAM FORWARD LOG
+// ========================
+export const telegramForwardLog = mysqlTable("telegram_forward_log", {
+  id: int("id").autoincrement().primaryKey(),
+  messageId: varchar("message_id", { length: 100 }).notNull(),
+  senderPhone: varchar("sender_phone", { length: 30 }),
+  senderName: varchar("sender_name", { length: 100 }),
+  messageContent: text("message_content").notNull(),
+  matchedKeyword: varchar("matched_keyword", { length: 255 }),
+  telegramMessageId: varchar("telegram_message_id", { length: 100 }),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
+  error: text("error"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ========================
 // SCHEDULED MESSAGES
 // ========================
-export const scheduledMessages = pgTable("scheduled_messages", {
-  id: serial("id").primaryKey(),
-  recipientPhone: text("recipient_phone"),
-  recipientGroup: text("recipient_group"),
-  platform: text("platform").notNull().default("whatsapp"),
+export const scheduledMessages = mysqlTable("scheduled_messages", {
+  id: int("id").autoincrement().primaryKey(),
+  recipientPhone: varchar("recipient_phone", { length: 30 }),
+  recipientGroup: varchar("recipient_group", { length: 100 }),
+  platform: varchar("platform", { length: 30 }).notNull().default("whatsapp"),
   content: text("content").notNull(),
   scheduledAt: timestamp("scheduled_at").notNull(),
-  status: text("status").notNull().default("pending"),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
   sentAt: timestamp("sent_at"),
   error: text("error"),
-  createdBy: integer("created_by").references(() => users.id),
+  createdBy: int("created_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
 // ========================
 // AUTO-REPLY SCHEDULE
 // ========================
-export const autoReplySchedule = pgTable("auto_reply_schedule", {
-  id: serial("id").primaryKey(),
+export const autoReplySchedule = mysqlTable("auto_reply_schedule", {
+  id: int("id").autoincrement().primaryKey(),
   isActive: boolean("is_active").notNull().default(false),
-  timezone: text("timezone").notNull().default("Asia/Riyadh"),
-  workStartHour: integer("work_start_hour").notNull().default(9),
-  workEndHour: integer("work_end_hour").notNull().default(17),
-  workDays: text("work_days").notNull().default("0,1,2,3,4"),
-  outsideHoursMessage: text("outside_hours_message").notNull().default("شكراً لتواصلك. ساعات العمل من 9 صباحاً إلى 5 مساءً. سنرد عليك في أقرب وقت."),
-  holidayMessage: text("holiday_message").notNull().default("نحن حالياً في إجازة. سنعود قريباً."),
+  timezone: varchar("timezone", { length: 50 }).notNull().default("Asia/Riyadh"),
+  workStartHour: int("work_start_hour").notNull().default(9),
+  workEndHour: int("work_end_hour").notNull().default(17),
+  workDays: varchar("work_days", { length: 30 }).notNull().default("0,1,2,3,4"),
+  outsideHoursMessage: text("outside_hours_message").notNull(),
+  holidayMessage: text("holiday_message").notNull(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
 // ========================
-// ZOD SCHEMAS
+// BOT SETTINGS
+// ========================
+export const botSettings = mysqlTable("bot_settings", {
+  id: int("id").autoincrement().primaryKey(),
+  isActive: boolean("is_active").notNull().default(true),
+  replyToGroups: boolean("reply_to_groups").notNull().default(true),
+  allowedGroups: text("allowed_groups"),
+  replyToPrivate: boolean("reply_to_private").notNull().default(true),
+  replyToNewContactsOnly: boolean("reply_to_new_contacts_only").notNull().default(false),
+  ignoreBlockedContacts: boolean("ignore_blocked_contacts").notNull().default(true),
+  replyToOldMessages: boolean("reply_to_old_messages").notNull().default(false),
+  maxMessageAge: int("max_message_age").notNull().default(300),
+  welcomeMessage: text("welcome_message"),
+  welcomeEnabled: boolean("welcome_enabled").notNull().default(false),
+  replyDelay: int("reply_delay").notNull().default(1000),
+  showTypingIndicator: boolean("show_typing_indicator").notNull().default(true),
+  saveConversations: boolean("save_conversations").notNull().default(true),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// ========================
+// ZOD SCHEMAS — INSERT
 // ========================
 export const insertUserSchema = createInsertSchema(users).omit({ id: true, createdAt: true, updatedAt: true, lastLogin: true, loginAttempts: true, lockedUntil: true });
 export const insertMessageSchema = createInsertSchema(messages).omit({ id: true, createdAt: true });
@@ -265,6 +321,151 @@ export const insertBlockedWordSchema = createInsertSchema(blockedWords).omit({ i
 export const insertViolationSchema = createInsertSchema(violations).omit({ id: true, createdAt: true });
 export const insertAuditLogSchema = createInsertSchema(auditLog).omit({ id: true, createdAt: true });
 export const insertScheduledMessageSchema = createInsertSchema(scheduledMessages).omit({ id: true, createdAt: true, sentAt: true, error: true });
+
+// ========================
+// ZOD SCHEMAS — UPDATE (whitelisted fields only)
+// ========================
+export const updateUserSchema = z.object({
+  displayName: z.string().min(1).max(100).optional(),
+  role: z.enum(["super_admin", "admin", "moderator", "viewer"]).optional(),
+  isActive: z.boolean().optional(),
+  password: z.string().min(6).max(255).optional(),
+}).strict();
+
+export const updateContactSchema = z.object({
+  name: z.string().max(100).nullable().optional(),
+  category: z.string().max(30).optional(),
+  tags: z.string().nullable().optional(),
+  notes: z.string().nullable().optional(),
+}).strict();
+
+export const blockContactSchema = z.object({
+  reason: z.string().max(500).optional(),
+  duration: z.number().int().min(0).max(86400 * 365).optional(),
+}).strict();
+
+export const updateGroupSchema = z.object({
+  name: z.string().min(1).max(255).optional(),
+  isActive: z.boolean().optional(),
+  replyMode: z.enum(["all", "keywords", "ai", "none"]).optional(),
+  customPrompt: z.string().nullable().optional(),
+}).strict();
+
+export const updateKeywordRuleSchema = z.object({
+  name: z.string().min(1).max(100).optional(),
+  isActive: z.boolean().optional(),
+  priority: z.number().int().min(0).max(1000).optional(),
+  matchType: z.enum(["contains", "exact", "starts_with", "ends_with", "regex"]).optional(),
+  matchValue: z.string().min(1).optional(),
+  caseSensitive: z.boolean().optional(),
+  action: z.enum(["reply_text", "reply_template", "forward_ai", "ignore", "block"]).optional(),
+  responseText: z.string().nullable().optional(),
+  templateId: z.number().int().nullable().optional(),
+  platform: z.string().max(30).nullable().optional(),
+  applyToGroups: z.boolean().optional(),
+  applyToPrivate: z.boolean().optional(),
+}).strict();
+
+export const updateTemplateSchema = z.object({
+  name: z.string().min(1).max(100).optional(),
+  content: z.string().min(1).optional(),
+  category: z.string().max(50).optional(),
+  variables: z.string().nullable().optional(),
+  isActive: z.boolean().optional(),
+}).strict();
+
+export const updateBlockedWordSchema = z.object({
+  word: z.string().min(1).max(255).optional(),
+  matchType: z.enum(["contains", "exact", "regex"]).optional(),
+  severity: z.enum(["low", "medium", "high"]).optional(),
+  action: z.enum(["warn", "block", "delete"]).optional(),
+  isActive: z.boolean().optional(),
+}).strict();
+
+export const updateAiConfigSchema = z.object({
+  provider: z.string().max(30).optional(),
+  model: z.string().max(50).optional(),
+  systemPrompt: z.string().min(1).optional(),
+  temperature: z.string().max(10).optional(),
+  maxTokens: z.number().int().min(50).max(4096).optional(),
+  isActive: z.boolean().optional(),
+  fallbackResponse: z.string().min(1).optional(),
+}).strict();
+
+export const updateAntiSpamSchema = z.object({
+  isActive: z.boolean().optional(),
+  maxMessagesPerMinute: z.number().int().min(1).max(1000).optional(),
+  maxMessagesPerHour: z.number().int().min(1).max(10000).optional(),
+  duplicateMessageWindow: z.number().int().min(0).max(3600).optional(),
+  maxMessageLength: z.number().int().min(100).max(50000).optional(),
+  blockDuration: z.number().int().min(60).max(86400 * 30).optional(),
+  warningsBeforeBlock: z.number().int().min(1).max(100).optional(),
+  blockLinksFromUnknown: z.boolean().optional(),
+}).strict();
+
+export const updateAutoReplySchema = z.object({
+  isActive: z.boolean().optional(),
+  timezone: z.string().max(50).optional(),
+  workStartHour: z.number().int().min(0).max(23).optional(),
+  workEndHour: z.number().int().min(0).max(23).optional(),
+  workDays: z.string().max(30).optional(),
+  outsideHoursMessage: z.string().min(1).optional(),
+  holidayMessage: z.string().min(1).optional(),
+}).strict();
+
+export const updateTelegramConfigSchema = z.object({
+  botToken: z.string().max(255).nullable().optional(),
+  adminChatId: z.string().max(50).nullable().optional(),
+  adminChatIds: z.string().nullable().optional(),
+  isActive: z.boolean().optional(),
+  notifyOnNewMessage: z.boolean().optional(),
+  notifyOnError: z.boolean().optional(),
+  notifyOnBlock: z.boolean().optional(),
+  forwardEnabled: z.boolean().optional(),
+  forwardKeywords: z.string().nullable().optional(),
+  forwardAllMessages: z.boolean().optional(),
+  includeContactInfo: z.boolean().optional(),
+}).strict();
+
+export const updateBotSettingsSchema = z.object({
+  isActive: z.boolean().optional(),
+  replyToGroups: z.boolean().optional(),
+  allowedGroups: z.string().nullable().optional(),
+  replyToPrivate: z.boolean().optional(),
+  replyToNewContactsOnly: z.boolean().optional(),
+  ignoreBlockedContacts: z.boolean().optional(),
+  replyToOldMessages: z.boolean().optional(),
+  maxMessageAge: z.number().int().min(10).max(86400).optional(),
+  welcomeMessage: z.string().nullable().optional(),
+  welcomeEnabled: z.boolean().optional(),
+  replyDelay: z.number().int().min(0).max(30000).optional(),
+  showTypingIndicator: z.boolean().optional(),
+  saveConversations: z.boolean().optional(),
+}).strict();
+
+export const testRuleSchema = z.object({
+  content: z.string().min(1).max(5000),
+  isGroup: z.boolean().optional().default(false),
+  platform: z.string().max(30).optional().default("whatsapp"),
+}).strict();
+
+export const scheduleMessageSchema = z.object({
+  contactId: z.number().int().optional(),
+  phone: z.string().max(30).optional(),
+  groupId: z.string().max(100).optional(),
+  content: z.string().min(1).max(10000),
+  scheduledAt: z.string().datetime(),
+  priority: z.number().int().min(0).max(10).optional().default(0),
+}).strict();
+
+export const scheduleBroadcastSchema = z.object({
+  contactIds: z.array(z.number().int()).optional(),
+  groupIds: z.array(z.string()).optional(),
+  content: z.string().min(1).max(10000),
+  scheduledAt: z.string().datetime(),
+  priority: z.number().int().min(0).max(10).optional().default(0),
+  delayBetweenMessages: z.number().int().min(500).max(60000).optional().default(3000),
+}).strict();
 
 // ========================
 // TYPES
@@ -292,6 +493,8 @@ export type WhatsAppSession = typeof whatsappSessions.$inferSelect;
 export type TelegramConfigType = typeof telegramConfig.$inferSelect;
 export type ScheduledMessage = typeof scheduledMessages.$inferSelect;
 export type AutoReplyScheduleType = typeof autoReplySchedule.$inferSelect;
+export type BotSettingsType = typeof botSettings.$inferSelect;
+export type TelegramForwardLogType = typeof telegramForwardLog.$inferSelect;
 
 export type WebhookRequest = {
   webhook_id: string;

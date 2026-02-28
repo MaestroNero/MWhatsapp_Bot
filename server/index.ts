@@ -3,6 +3,9 @@ import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
 import { createServer } from "http";
+import { whatsappService } from "./integrations/whatsapp";
+import { wsManager } from "./websocket";
+import { pool } from "./db";
 
 const app = express();
 const httpServer = createServer(app);
@@ -15,6 +18,7 @@ declare module "http" {
 
 app.use(
   express.json({
+    limit: "1mb",
     verify: (req, _res, buf) => {
       req.rawBody = buf;
     },
@@ -63,6 +67,11 @@ app.use((req, res, next) => {
 (async () => {
   await registerRoutes(httpServer, app);
 
+  // Health check endpoint
+  app.get("/api/health", (_req, res) => {
+    res.json({ status: "ok", uptime: process.uptime(), timestamp: new Date().toISOString() });
+  });
+
   app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
     const message = err.message || "Internal Server Error";
@@ -99,6 +108,24 @@ app.use((req, res, next) => {
     },
     () => {
       log(`serving on port ${port}`);
+      
+      // Pre-warm WhatsApp browser for faster QR code loading
+      setTimeout(() => {
+        whatsappService.prewarm().catch((err) => {
+          console.error("[Server] WhatsApp prewarm failed:", err.message);
+        });
+      }, 2000);
     },
   );
+
+  // Graceful shutdown
+  const shutdown = async (signal: string) => {
+    log(`${signal} received, shutting down gracefully...`);
+    wsManager.shutdown();
+    httpServer.close();
+    try { await pool.end(); } catch {}
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 })();

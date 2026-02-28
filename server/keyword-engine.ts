@@ -17,21 +17,38 @@ export interface MatchResult {
  * Check if a message matches a given rule based on match type
  */
 function matchesRule(content: string, rule: KeywordRule): boolean {
-  const value = rule.caseSensitive ? rule.matchValue : rule.matchValue.toLowerCase();
   const text = rule.caseSensitive ? content : content.toLowerCase();
 
   switch (rule.matchType) {
     case "exact":
-      return text === value;
+      // For exact match, check if any value matches exactly (comma-separated)
+      const exactValues = rule.matchValue.split(",").map(v => v.trim());
+      return exactValues.some(value => {
+        const val = rule.caseSensitive ? value : value.toLowerCase();
+        return text === val;
+      });
 
     case "contains":
-      return text.includes(value);
+      // For contains, check if any value is in the text (comma-separated)
+      const containsValues = rule.matchValue.split(",").map(v => v.trim());
+      return containsValues.some(value => {
+        const val = rule.caseSensitive ? value : value.toLowerCase();
+        return val.length > 0 && text.includes(val);
+      });
 
     case "starts_with":
-      return text.startsWith(value);
+      const startsValues = rule.matchValue.split(",").map(v => v.trim());
+      return startsValues.some(value => {
+        const val = rule.caseSensitive ? value : value.toLowerCase();
+        return val.length > 0 && text.startsWith(val);
+      });
 
     case "ends_with":
-      return text.endsWith(value);
+      const endsValues = rule.matchValue.split(",").map(v => v.trim());
+      return endsValues.some(value => {
+        const val = rule.caseSensitive ? value : value.toLowerCase();
+        return val.length > 0 && text.endsWith(val);
+      });
 
     case "regex":
       try {
@@ -56,7 +73,12 @@ function matchesRule(content: string, rule: KeywordRule): boolean {
       return /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(content);
 
     default:
-      return text.includes(value);
+      // Default: treat as contains with comma separation
+      const defaultValues = rule.matchValue.split(",").map(v => v.trim());
+      return defaultValues.some(value => {
+        const val = rule.caseSensitive ? value : value.toLowerCase();
+        return val.length > 0 && text.includes(val);
+      });
   }
 }
 

@@ -29,39 +29,73 @@ router.get("/qr", (req: Request, res: Response) => {
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no"); // Disable nginx buffering
 
-  // Send current status
+  // Send current status immediately (includes any existing QR code)
   const status = whatsappService.getStatus();
-  res.write(`data: ${JSON.stringify({ type: "status", data: status })}\n\n`);
+  try {
+    res.write(`data: ${JSON.stringify({ type: "status", data: status })}\n\n`);
+    // If QR already exists, send it explicitly too
+    if (status.qrCode) {
+      res.write(`data: ${JSON.stringify({ type: "qr", data: status.qrCode })}\n\n`);
+    }
+  } catch (e) {
+    // Client already disconnected
+    return;
+  }
 
   // Add to SSE clients
   sseClients.add(res);
 
+  // Safe write helper
+  const safeWrite = (data: string) => {
+    try {
+      if (!res.writableEnded) {
+        res.write(data);
+      }
+    } catch (e) {
+      // Client disconnected
+    }
+  };
+
   // Handle status updates
   const statusHandler = (newStatus: any) => {
-    res.write(`data: ${JSON.stringify({ type: "status", data: newStatus })}\n\n`);
+    safeWrite(`data: ${JSON.stringify({ type: "status", data: newStatus })}\n\n`);
   };
 
   // Handle QR code updates
   const qrHandler = (qr: string) => {
-    res.write(`data: ${JSON.stringify({ type: "qr", data: qr })}\n\n`);
+    safeWrite(`data: ${JSON.stringify({ type: "qr", data: qr })}\n\n`);
   };
 
   // Handle ready event
   const readyHandler = () => {
-    res.write(`data: ${JSON.stringify({ type: "ready" })}\n\n`);
+    safeWrite(`data: ${JSON.stringify({ type: "ready" })}\n\n`);
+  };
+
+  // Handle disconnected event
+  const disconnectedHandler = (reason: string) => {
+    safeWrite(`data: ${JSON.stringify({ type: "disconnected", data: reason })}\n\n`);
   };
 
   whatsappService.on("status", statusHandler);
   whatsappService.on("qr", qrHandler);
   whatsappService.on("ready", readyHandler);
+  whatsappService.on("disconnected", disconnectedHandler);
+
+  // Send keepalive every 30 seconds to prevent timeout
+  const keepalive = setInterval(() => {
+    safeWrite(`: keepalive\n\n`);
+  }, 30000);
 
   // Clean up on client disconnect
   req.on("close", () => {
+    clearInterval(keepalive);
     sseClients.delete(res);
     whatsappService.off("status", statusHandler);
     whatsappService.off("qr", qrHandler);
     whatsappService.off("ready", readyHandler);
+    whatsappService.off("disconnected", disconnectedHandler);
   });
 });
 
@@ -77,7 +111,7 @@ router.post("/connect", async (req: Request, res: Response) => {
       return res.json({ success: true, message: "Already connected", status });
     }
 
-    // Start initialization in background
+    // Start initialization (initialize() is idempotent - it skips if already running)
     whatsappService.initialize().catch((error) => {
       console.error("[WhatsApp Route] Init error:", error);
     });
@@ -109,6 +143,21 @@ router.post("/restart", async (req: Request, res: Response) => {
   try {
     await whatsappService.restart();
     res.json({ success: true, message: "Restarting..." });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * POST /api/whatsapp/refresh-qr
+ * Force-generate a new QR code without clearing session
+ */
+router.post("/refresh-qr", async (req: Request, res: Response) => {
+  try {
+    whatsappService.refreshQR().catch((error) => {
+      console.error("[WhatsApp Route] Refresh QR error:", error);
+    });
+    res.json({ success: true, message: "Refreshing QR code..." });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }

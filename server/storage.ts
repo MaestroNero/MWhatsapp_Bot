@@ -2,13 +2,21 @@ import { db } from "./db";
 import {
   users, messages, contacts, groups, keywordRules, templates,
   blockedWords, violations, auditLog, aiConfig, antiSpamConfig,
-  whatsappSessions, telegramConfig, scheduledMessages, autoReplySchedule,
+  whatsappSessions, telegramConfig, telegramForwardLog, scheduledMessages, autoReplySchedule, botSettings,
   type InsertMessage, type InsertUser, type InsertContact, type InsertGroup,
   type InsertKeywordRule, type InsertTemplate, type InsertBlockedWord,
   type InsertViolation
 } from "@shared/schema";
-import { eq, desc, asc, and, or, sql, count, gte, lte, ilike } from "drizzle-orm";
+import { eq, desc, asc, and, or, sql, count, gte, lte, like } from "drizzle-orm";
 import crypto from "crypto";
+
+// ========================
+// HELPER: Clean updates object (remove id, createdAt, updatedAt)
+// ========================
+function cleanUpdates<T extends Record<string, any>>(updates: T): Omit<T, 'id' | 'createdAt' | 'updatedAt'> {
+  const { id, createdAt, updatedAt, ...clean } = updates;
+  return clean;
+}
 
 // ========================
 // PASSWORD UTILS
@@ -47,16 +55,16 @@ export class DatabaseStorage {
 
   async createUser(data: InsertUser) {
     const hashed = hashPassword(data.password);
-    const [user] = await db.insert(users).values({ ...data, password: hashed }).returning();
-    return user;
+    const result = await db.insert(users).values({ ...data, password: hashed });
+    const insertId = (result as any)[0]?.insertId;
+    return this.getUser(insertId);
   }
 
   async updateUser(id: number, updates: Partial<InsertUser>) {
-    if (updates.password) {
-      updates.password = hashPassword(updates.password);
-    }
-    const [user] = await db.update(users).set({ ...updates, updatedAt: new Date() }).where(eq(users.id, id)).returning();
-    return user;
+    const clean = cleanUpdates(updates);
+    if (clean.password) clean.password = hashPassword(clean.password);
+    await db.update(users).set({ ...clean, updatedAt: new Date() }).where(eq(users.id, id));
+    return this.getUser(id);
   }
 
   async deleteUser(id: number) {
@@ -81,8 +89,8 @@ export class DatabaseStorage {
     if (filters?.platform) conditions.push(eq(messages.senderPlatform, filters.platform));
     if (filters?.status) conditions.push(eq(messages.status, filters.status));
     if (filters?.search) conditions.push(or(
-      ilike(messages.content, `%${filters.search}%`),
-      ilike(messages.senderName, `%${filters.search}%`)
+      like(messages.content, `%${filters.search}%`),
+      like(messages.senderName, `%${filters.search}%`)
     ));
 
     let query = db.select().from(messages);
@@ -96,13 +104,14 @@ export class DatabaseStorage {
   }
 
   async createMessage(data: InsertMessage) {
-    const [message] = await db.insert(messages).values(data).returning();
-    return message;
+    const result = await db.insert(messages).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getMessage(insertId);
   }
 
   async updateMessage(id: number, updates: Partial<InsertMessage>) {
-    const [message] = await db.update(messages).set(updates).where(eq(messages.id, id)).returning();
-    return message;
+    await db.update(messages).set(updates).where(eq(messages.id, id));
+    return this.getMessage(id);
   }
 
   async deleteMessage(id: number) {
@@ -110,18 +119,19 @@ export class DatabaseStorage {
   }
 
   async getMessageStats() {
-    const total = await db.select({ count: count() }).from(messages);
-    const success = await db.select({ count: count() }).from(messages).where(eq(messages.status, "success"));
-    const errored = await db.select({ count: count() }).from(messages).where(eq(messages.status, "error"));
-    const processing = await db.select({ count: count() }).from(messages).where(eq(messages.status, "processing"));
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const todayCount = await db.select({ count: count() }).from(messages).where(gte(messages.createdAt, today));
+    const [result] = await db.select({
+      total: count(),
+      success: sql<number>`SUM(CASE WHEN ${messages.status} = 'success' THEN 1 ELSE 0 END)`,
+      error: sql<number>`SUM(CASE WHEN ${messages.status} = 'error' THEN 1 ELSE 0 END)`,
+      processing: sql<number>`SUM(CASE WHEN ${messages.status} = 'processing' THEN 1 ELSE 0 END)`,
+      today: sql<number>`SUM(CASE WHEN ${messages.createdAt} >= CURDATE() THEN 1 ELSE 0 END)`,
+    }).from(messages);
     return {
-      total: total[0]?.count || 0,
-      success: success[0]?.count || 0,
-      error: errored[0]?.count || 0,
-      processing: processing[0]?.count || 0,
-      today: todayCount[0]?.count || 0,
+      total: result?.total || 0,
+      success: Number(result?.success) || 0,
+      error: Number(result?.error) || 0,
+      processing: Number(result?.processing) || 0,
+      today: Number(result?.today) || 0,
     };
   }
 
@@ -139,8 +149,8 @@ export class DatabaseStorage {
   async getContacts(filters?: { search?: string; category?: string; isBlocked?: boolean }) {
     const conditions: any[] = [];
     if (filters?.search) conditions.push(or(
-      ilike(contacts.name, `%${filters.search}%`),
-      ilike(contacts.phone, `%${filters.search}%`)
+      like(contacts.name, `%${filters.search}%`),
+      like(contacts.phone, `%${filters.search}%`)
     ));
     if (filters?.category) conditions.push(eq(contacts.category, filters.category));
     if (filters?.isBlocked !== undefined) conditions.push(eq(contacts.isBlocked, filters.isBlocked));
@@ -160,13 +170,15 @@ export class DatabaseStorage {
   }
 
   async createContact(data: InsertContact) {
-    const [c] = await db.insert(contacts).values(data).returning();
-    return c;
+    const result = await db.insert(contacts).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getContact(insertId);
   }
 
   async updateContact(id: number, updates: Partial<InsertContact>) {
-    const [c] = await db.update(contacts).set({ ...updates, updatedAt: new Date() }).where(eq(contacts.id, id)).returning();
-    return c;
+    const clean = cleanUpdates(updates);
+    await db.update(contacts).set({ ...clean, updatedAt: new Date() }).where(eq(contacts.id, id));
+    return this.getContact(id);
   }
 
   async deleteContact(id: number) {
@@ -175,25 +187,25 @@ export class DatabaseStorage {
 
   async blockContact(id: number, reason?: string, duration?: number) {
     const expiresAt = duration ? new Date(Date.now() + duration * 1000) : null;
-    const [c] = await db.update(contacts).set({
+    await db.update(contacts).set({
       isBlocked: true,
       blockReason: reason || "Manual block",
       blockedAt: new Date(),
       blockExpiresAt: expiresAt,
       updatedAt: new Date()
-    }).where(eq(contacts.id, id)).returning();
-    return c;
+    }).where(eq(contacts.id, id));
+    return this.getContact(id);
   }
 
   async unblockContact(id: number) {
-    const [c] = await db.update(contacts).set({
+    await db.update(contacts).set({
       isBlocked: false,
       blockReason: null,
       blockedAt: null,
       blockExpiresAt: null,
       updatedAt: new Date()
-    }).where(eq(contacts.id, id)).returning();
-    return c;
+    }).where(eq(contacts.id, id));
+    return this.getContact(id);
   }
 
   // --- GROUPS ---
@@ -212,13 +224,15 @@ export class DatabaseStorage {
   }
 
   async createGroup(data: InsertGroup) {
-    const [g] = await db.insert(groups).values(data).returning();
-    return g;
+    const result = await db.insert(groups).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getGroup(insertId);
   }
 
   async updateGroup(id: number, updates: Partial<InsertGroup>) {
-    const [g] = await db.update(groups).set({ ...updates, updatedAt: new Date() }).where(eq(groups.id, id)).returning();
-    return g;
+    const clean = cleanUpdates(updates);
+    await db.update(groups).set({ ...clean, updatedAt: new Date() }).where(eq(groups.id, id));
+    return this.getGroup(id);
   }
 
   async deleteGroup(id: number) {
@@ -240,13 +254,15 @@ export class DatabaseStorage {
   }
 
   async createKeywordRule(data: InsertKeywordRule) {
-    const [r] = await db.insert(keywordRules).values(data).returning();
-    return r;
+    const result = await db.insert(keywordRules).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getKeywordRule(insertId);
   }
 
   async updateKeywordRule(id: number, updates: Partial<InsertKeywordRule>) {
-    const [r] = await db.update(keywordRules).set({ ...updates, updatedAt: new Date() }).where(eq(keywordRules.id, id)).returning();
-    return r;
+    const clean = cleanUpdates(updates);
+    await db.update(keywordRules).set({ ...clean, updatedAt: new Date() }).where(eq(keywordRules.id, id));
+    return this.getKeywordRule(id);
   }
 
   async deleteKeywordRule(id: number) {
@@ -268,13 +284,15 @@ export class DatabaseStorage {
   }
 
   async createTemplate(data: InsertTemplate) {
-    const [t] = await db.insert(templates).values(data).returning();
-    return t;
+    const result = await db.insert(templates).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getTemplate(insertId);
   }
 
   async updateTemplate(id: number, updates: Partial<InsertTemplate>) {
-    const [t] = await db.update(templates).set({ ...updates, updatedAt: new Date() }).where(eq(templates.id, id)).returning();
-    return t;
+    const clean = cleanUpdates(updates);
+    await db.update(templates).set({ ...clean, updatedAt: new Date() }).where(eq(templates.id, id));
+    return this.getTemplate(id);
   }
 
   async deleteTemplate(id: number) {
@@ -300,13 +318,14 @@ export class DatabaseStorage {
   }
 
   async createBlockedWord(data: InsertBlockedWord) {
-    const [w] = await db.insert(blockedWords).values(data).returning();
-    return w;
+    const result = await db.insert(blockedWords).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getBlockedWord(insertId);
   }
 
   async updateBlockedWord(id: number, updates: Partial<InsertBlockedWord>) {
-    const [w] = await db.update(blockedWords).set(updates).where(eq(blockedWords.id, id)).returning();
-    return w;
+    await db.update(blockedWords).set(updates).where(eq(blockedWords.id, id));
+    return this.getBlockedWord(id);
   }
 
   async deleteBlockedWord(id: number) {
@@ -323,7 +342,9 @@ export class DatabaseStorage {
   }
 
   async createViolation(data: InsertViolation) {
-    const [v] = await db.insert(violations).values(data).returning();
+    const result = await db.insert(violations).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    const [v] = await db.select().from(violations).where(eq(violations.id, insertId));
     return v;
   }
 
@@ -333,7 +354,9 @@ export class DatabaseStorage {
   }
 
   async createAuditLog(data: { userId?: number; action: string; target?: string; details?: string; ipAddress?: string }) {
-    const [l] = await db.insert(auditLog).values(data).returning();
+    const result = await db.insert(auditLog).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    const [l] = await db.select().from(auditLog).where(eq(auditLog.id, insertId));
     return l;
   }
 
@@ -341,7 +364,11 @@ export class DatabaseStorage {
   async getAiConfig() {
     const configs = await db.select().from(aiConfig).limit(1);
     if (configs.length === 0) {
-      const [c] = await db.insert(aiConfig).values({}).returning();
+      await db.insert(aiConfig).values({
+        systemPrompt: "أنت مساعد ذكي وودود. أجب على الأسئلة بوضوح وباللغة العربية.",
+        fallbackResponse: "عذراً، لم أتمكن من معالجة طلبك حالياً. يرجى المحاولة لاحقاً.",
+      });
+      const [c] = await db.select().from(aiConfig).limit(1);
       return c;
     }
     return configs[0];
@@ -349,15 +376,17 @@ export class DatabaseStorage {
 
   async updateAiConfig(updates: Partial<typeof aiConfig.$inferInsert>) {
     const config = await this.getAiConfig();
-    const [updated] = await db.update(aiConfig).set({ ...updates, updatedAt: new Date() }).where(eq(aiConfig.id, config.id)).returning();
-    return updated;
+    const clean = cleanUpdates(updates);
+    await db.update(aiConfig).set({ ...clean, updatedAt: new Date() }).where(eq(aiConfig.id, config.id));
+    return this.getAiConfig();
   }
 
   // --- ANTI-SPAM CONFIG ---
   async getAntiSpamConfig() {
     const configs = await db.select().from(antiSpamConfig).limit(1);
     if (configs.length === 0) {
-      const [c] = await db.insert(antiSpamConfig).values({}).returning();
+      await db.insert(antiSpamConfig).values({});
+      const [c] = await db.select().from(antiSpamConfig).limit(1);
       return c;
     }
     return configs[0];
@@ -365,8 +394,9 @@ export class DatabaseStorage {
 
   async updateAntiSpamConfig(updates: Partial<typeof antiSpamConfig.$inferInsert>) {
     const config = await this.getAntiSpamConfig();
-    const [updated] = await db.update(antiSpamConfig).set({ ...updates, updatedAt: new Date() }).where(eq(antiSpamConfig.id, config.id)).returning();
-    return updated;
+    const clean = cleanUpdates(updates);
+    await db.update(antiSpamConfig).set({ ...clean, updatedAt: new Date() }).where(eq(antiSpamConfig.id, config.id));
+    return this.getAntiSpamConfig();
   }
 
   // --- WHATSAPP SESSIONS ---
@@ -380,13 +410,14 @@ export class DatabaseStorage {
   }
 
   async createWhatsAppSession(data: Partial<typeof whatsappSessions.$inferInsert>) {
-    const [s] = await db.insert(whatsappSessions).values(data as any).returning();
-    return s;
+    const result = await db.insert(whatsappSessions).values(data as any);
+    const insertId = (result as any)[0]?.insertId;
+    return this.getWhatsAppSession(insertId);
   }
 
   async updateWhatsAppSession(id: number, updates: Partial<typeof whatsappSessions.$inferInsert>) {
-    const [s] = await db.update(whatsappSessions).set(updates).where(eq(whatsappSessions.id, id)).returning();
-    return s;
+    await db.update(whatsappSessions).set(updates).where(eq(whatsappSessions.id, id));
+    return this.getWhatsAppSession(id);
   }
 
   async deleteWhatsAppSession(id: number) {
@@ -397,7 +428,8 @@ export class DatabaseStorage {
   async getTelegramConfig() {
     const configs = await db.select().from(telegramConfig).limit(1);
     if (configs.length === 0) {
-      const [c] = await db.insert(telegramConfig).values({}).returning();
+      await db.insert(telegramConfig).values({});
+      const [c] = await db.select().from(telegramConfig).limit(1);
       return c;
     }
     return configs[0];
@@ -405,15 +437,20 @@ export class DatabaseStorage {
 
   async updateTelegramConfig(updates: Partial<typeof telegramConfig.$inferInsert>) {
     const config = await this.getTelegramConfig();
-    const [updated] = await db.update(telegramConfig).set({ ...updates, updatedAt: new Date() }).where(eq(telegramConfig.id, config.id)).returning();
-    return updated;
+    const clean = cleanUpdates(updates);
+    await db.update(telegramConfig).set({ ...clean, updatedAt: new Date() }).where(eq(telegramConfig.id, config.id));
+    return this.getTelegramConfig();
   }
 
   // --- AUTO-REPLY SCHEDULE ---
   async getAutoReplySchedule() {
     const schedules = await db.select().from(autoReplySchedule).limit(1);
     if (schedules.length === 0) {
-      const [s] = await db.insert(autoReplySchedule).values({}).returning();
+      await db.insert(autoReplySchedule).values({
+        outsideHoursMessage: "شكراً لتواصلك. نحن متاحون من 9 صباحاً حتى 5 مساءً. سنرد عليك في أقرب وقت.",
+        holidayMessage: "شكراً لتواصلك. نحن في إجازة حالياً وسنعود قريباً.",
+      });
+      const [s] = await db.select().from(autoReplySchedule).limit(1);
       return s;
     }
     return schedules[0];
@@ -421,8 +458,9 @@ export class DatabaseStorage {
 
   async updateAutoReplySchedule(updates: Partial<typeof autoReplySchedule.$inferInsert>) {
     const schedule = await this.getAutoReplySchedule();
-    const [updated] = await db.update(autoReplySchedule).set({ ...updates, updatedAt: new Date() }).where(eq(autoReplySchedule.id, schedule.id)).returning();
-    return updated;
+    const clean = cleanUpdates(updates);
+    await db.update(autoReplySchedule).set({ ...clean, updatedAt: new Date() }).where(eq(autoReplySchedule.id, schedule.id));
+    return this.getAutoReplySchedule();
   }
 
   // --- SCHEDULED MESSAGES ---
@@ -431,17 +469,43 @@ export class DatabaseStorage {
   }
 
   async createScheduledMessage(data: any) {
-    const [m] = await db.insert(scheduledMessages).values(data).returning();
+    const result = await db.insert(scheduledMessages).values(data);
+    const insertId = (result as any)[0]?.insertId;
+    const [m] = await db.select().from(scheduledMessages).where(eq(scheduledMessages.id, insertId));
     return m;
   }
 
   async updateScheduledMessage(id: number, updates: any) {
-    const [m] = await db.update(scheduledMessages).set(updates).where(eq(scheduledMessages.id, id)).returning();
+    await db.update(scheduledMessages).set(updates).where(eq(scheduledMessages.id, id));
+    const [m] = await db.select().from(scheduledMessages).where(eq(scheduledMessages.id, id));
     return m;
   }
 
   async deleteScheduledMessage(id: number) {
     await db.delete(scheduledMessages).where(eq(scheduledMessages.id, id));
+  }
+
+  // --- BOT SETTINGS ---
+  async getBotSettings() {
+    const [settings] = await db.select().from(botSettings).limit(1);
+    if (!settings) {
+      await db.insert(botSettings).values({});
+      const [s] = await db.select().from(botSettings).limit(1);
+      return s;
+    }
+    return settings;
+  }
+
+  async updateBotSettings(updates: Partial<typeof botSettings.$inferInsert>) {
+    const settings = await this.getBotSettings();
+    const clean = cleanUpdates(updates);
+    await db.update(botSettings).set({ ...clean, updatedAt: new Date() }).where(eq(botSettings.id, settings.id));
+    return this.getBotSettings();
+  }
+
+  // --- TELEGRAM FORWARD LOGS ---
+  async getTelegramForwardLogs(limit = 100) {
+    return db.select().from(telegramForwardLog).orderBy(desc(telegramForwardLog.createdAt)).limit(limit);
   }
 
   // --- SEED ADMIN ---
@@ -466,6 +530,7 @@ export class DatabaseStorage {
     await this.getAntiSpamConfig();
     await this.getAutoReplySchedule();
     await this.getTelegramConfig();
+    await this.getBotSettings();
   }
 }
 

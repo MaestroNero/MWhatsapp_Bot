@@ -135,7 +135,11 @@ export const api = {
     updateAutoReply: { method: 'PATCH' as const, path: '/api/settings/auto-reply' as const },
     telegram: { method: 'GET' as const, path: '/api/settings/telegram' as const },
     updateTelegram: { method: 'PATCH' as const, path: '/api/settings/telegram' as const },
+    testTelegram: { method: 'POST' as const, path: '/api/settings/telegram/test' as const },
+    telegramLogs: { method: 'GET' as const, path: '/api/settings/telegram/logs' as const },
     whatsapp: { method: 'GET' as const, path: '/api/settings/whatsapp' as const },
+    botSettings: { method: 'GET' as const, path: '/api/settings/bot' as const },
+    updateBotSettings: { method: 'PATCH' as const, path: '/api/settings/bot' as const },
   },
 
   // --- AUDIT LOG ---

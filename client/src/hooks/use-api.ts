@@ -11,7 +11,8 @@ function useFetch<T>(key: string, path: string, enabled = true) {
       return res.json();
     },
     enabled,
-    refetchInterval: key === "messages" ? 5000 : false,
+    // WebSocket handles real-time updates — no polling needed
+    refetchInterval: false,
   });
 }
 
@@ -199,6 +200,19 @@ export function useUpdateAutoReplySchedule() {
   });
 }
 
+// ============ BOT SETTINGS ============
+export function useBotSettings() {
+  return useFetch<any>("bot-settings", "/api/settings/bot");
+}
+
+export function useUpdateBotSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: any) => apiRequest("PATCH", "/api/settings/bot", data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["bot-settings"] }),
+  });
+}
+
 // ============ USERS ============
 export function useUsers() {
   return useFetch<any[]>("users", "/api/users");
@@ -224,6 +238,50 @@ export function useUserMutations() {
 // ============ AUDIT LOGS ============
 export function useAuditLogs() {
   return useFetch<any[]>("audit-logs", "/api/audit-logs");
+}
+
+// ============ QUEUE / SCHEDULED MESSAGES ============
+export function useQueueStats() {
+  return useFetch<any>("queue-stats", "/api/queue/stats");
+}
+
+export function useQueueJobs() {
+  return useFetch<any[]>("queue-jobs", "/api/queue/jobs");
+}
+
+export function useScheduleMessage() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: { contactId?: string; groupId?: string; content: string; scheduledAt: string; priority?: number }) => 
+      apiRequest("POST", "/api/queue/schedule-message", data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["queue-jobs"] });
+      qc.invalidateQueries({ queryKey: ["queue-stats"] });
+    },
+  });
+}
+
+export function useScheduleBroadcast() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: { contactIds?: string[]; groupIds?: string[]; content: string; scheduledAt: string; priority?: number }) => 
+      apiRequest("POST", "/api/queue/schedule-broadcast", data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["queue-jobs"] });
+      qc.invalidateQueries({ queryKey: ["queue-stats"] });
+    },
+  });
+}
+
+export function useCancelJob() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (jobId: string) => apiRequest("DELETE", `/api/queue/jobs/${jobId}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["queue-jobs"] });
+      qc.invalidateQueries({ queryKey: ["queue-stats"] });
+    },
+  });
 }
 
 // ============ EXPORT ============

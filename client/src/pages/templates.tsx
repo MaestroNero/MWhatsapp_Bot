@@ -29,7 +29,8 @@ export default function TemplatesPage() {
 
   function openEdit(t: any) {
     setEditing(t);
-    setForm({ ...t, variables: (t.variables || []).join(", ") });
+    // t.variables is stored as a string in the database
+    setForm({ ...t, variables: t.variables || "" });
     setShowModal(true);
   }
 
@@ -37,7 +38,8 @@ export default function TemplatesPage() {
     e.preventDefault();
     const data = {
       ...form,
-      variables: form.variables ? form.variables.split(",").map(v => v.trim()).filter(Boolean) : [],
+      // Keep variables as string (comma-separated)
+      variables: form.variables || "",
     };
     if (editing) {
       await update.mutateAsync({ id: editing.id, data });
@@ -47,9 +49,13 @@ export default function TemplatesPage() {
     setShowModal(false);
   }
 
-  function parseVariables(content: string, variables: string[]): string {
+  function parseVariables(content: string, variables: string | string[]): string {
     let result = content;
-    variables.forEach(v => {
+    // Handle variables as string (comma-separated) or array
+    const varArray = typeof variables === 'string' 
+      ? variables.split(',').map(v => v.trim()).filter(Boolean)
+      : (variables || []);
+    varArray.forEach(v => {
       result = result.replace(new RegExp(`{{${v}}}`, 'g'), `<span class="text-primary">[${v}]</span>`);
     });
     return result;
@@ -90,17 +96,17 @@ export default function TemplatesPage() {
                   <div>
                     <div className="font-medium flex items-center gap-2">
                       {t.name}
-                      <span className="text-xs bg-white/10 px-2 py-0.5 rounded">{categories.find(c => c.value === t.category)?.label}</span>
+                      <span className="text-xs bg-muted px-2 py-0.5 rounded">{categories.find(c => c.value === t.category)?.label}</span>
                     </div>
-                    {t.variables?.length > 0 && (
+                    {t.variables && t.variables.length > 0 && (
                       <div className="text-xs text-muted-foreground mt-1">
-                        المتغيرات: {t.variables.join(", ")}
+                        المتغيرات: {typeof t.variables === 'string' ? t.variables : t.variables.join(", ")}
                       </div>
                     )}
                   </div>
                   <div className="flex items-center gap-1">
-                    <button onClick={() => setPreview(t)} className="p-1.5 hover:bg-white/10 rounded-lg"><Eye className="w-4 h-4" /></button>
-                    <button onClick={() => openEdit(t)} className="p-1.5 hover:bg-white/10 rounded-lg"><Edit className="w-4 h-4" /></button>
+                    <button onClick={() => setPreview(t)} className="p-1.5 hover:bg-accent rounded-lg"><Eye className="w-4 h-4" /></button>
+                    <button onClick={() => openEdit(t)} className="p-1.5 hover:bg-accent rounded-lg"><Edit className="w-4 h-4" /></button>
                     <button onClick={() => remove.mutate(t.id)} className="p-1.5 hover:bg-red-500/20 text-red-400 rounded-lg"><Trash2 className="w-4 h-4" /></button>
                   </div>
                 </div>

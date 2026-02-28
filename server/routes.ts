@@ -1,53 +1,59 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { type Server } from "http";
 import { storage, verifyPassword } from "./storage";
+import { authMiddleware, createSession, deleteSession, saveSessions } from "./auth";
 import { api } from "@shared/routes";
 import { z } from "zod";
+import {
+  insertUserSchema, insertContactSchema, insertGroupSchema,
+  insertKeywordRuleSchema, insertTemplateSchema, insertBlockedWordSchema,
+  updateUserSchema, updateContactSchema, blockContactSchema,
+  updateGroupSchema, updateKeywordRuleSchema, updateTemplateSchema,
+  updateBlockedWordSchema, updateAiConfigSchema, updateAntiSpamSchema,
+  updateAutoReplySchema, updateTelegramConfigSchema, updateBotSettingsSchema,
+  testRuleSchema, scheduleMessageSchema, scheduleBroadcastSchema,
+} from "@shared/schema";
 import OpenAI from "openai";
 import { processKeywordRules, checkBlockedWords, testMessage } from "./keyword-engine";
+import { telegramBot } from "./telegram-bot";
+import { emitNewMessage, emitMessageStatus, emitStatsUpdate, emitNotification } from "./websocket";
+import cookieParser from "cookie-parser";
+import rateLimit from "express-rate-limit";
 
 // ========================
 // AI CLIENT
 // ========================
 const ai = new OpenAI({
-  apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
-  baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
+  apiKey: process.env.OPENAI_API_KEY,
+  baseURL: process.env.OPENAI_BASE_URL,
 });
 
 // ========================
-// SESSION AUTH (simple token-based)
+// RATE LIMITERS
 // ========================
-const sessions = new Map<string, { userId: number; role: string; username: string; expiresAt: number }>();
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 10, // max 10 login attempts per IP per window
+  message: { message: "محاولات كثيرة - يرجى المحاولة بعد 15 دقيقة" },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
-function generateToken(): string {
-  return crypto.randomUUID() + "-" + Date.now().toString(36);
-}
+const webhookLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 120, // max 120 webhook calls per minute
+  message: { message: "Too many requests" },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
-function authMiddleware(requiredRole?: string) {
-  return async (req: Request, res: Response, next: NextFunction) => {
-    const token = req.headers.authorization?.replace("Bearer ", "") || req.cookies?.token;
-    if (!token) return res.status(401).json({ message: "غير مصرح - يرجى تسجيل الدخول" });
-
-    const session = sessions.get(token);
-    if (!session || session.expiresAt < Date.now()) {
-      sessions.delete(token);
-      return res.status(401).json({ message: "انتهت الجلسة - يرجى تسجيل الدخول مجدداً" });
-    }
-
-    if (requiredRole) {
-      const roleHierarchy: Record<string, number> = { super_admin: 4, admin: 3, moderator: 2, viewer: 1 };
-      if ((roleHierarchy[session.role] || 0) < (roleHierarchy[requiredRole] || 0)) {
-        return res.status(403).json({ message: "لا تملك صلاحية لهذا الإجراء" });
-      }
-    }
-
-    (req as any).user = session;
-    next();
-  };
-}
-
-import crypto from "crypto";
-import cookieParser from "cookie-parser";
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 200, // 200 requests per minute per IP
+  message: { message: "طلبات كثيرة - يرجى الانتظار" },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
 // ========================
 // REGISTER ALL ROUTES
@@ -56,13 +62,16 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // Cookie parser for auth tokens
   app.use(cookieParser());
 
+  // Apply general API rate limit
+  app.use("/api/", apiLimiter);
+
   // Seed defaults on startup
   storage.seedDefaults().catch(console.error);
 
   // ======================
   // AUTH ROUTES
   // ======================
-  app.post(api.auth.login.path, async (req, res) => {
+  app.post(api.auth.login.path, loginLimiter, async (req, res) => {
     try {
       const { username, password } = api.auth.login.input.parse(req.body);
       const user = await storage.getUserByUsername(username);
@@ -80,12 +89,10 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       }
 
       await storage.recordLogin(user.id);
-      const token = generateToken();
-      sessions.set(token, {
+      const token = createSession({
         userId: user.id,
         role: user.role,
         username: user.username,
-        expiresAt: Date.now() + 24 * 60 * 60 * 1000, // 24 hours
       });
 
       await storage.createAuditLog({
@@ -96,7 +103,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         ipAddress: req.ip,
       });
 
-      res.cookie("token", token, { httpOnly: true, maxAge: 24 * 60 * 60 * 1000, sameSite: "lax" });
+      res.cookie("token", token, { httpOnly: true, maxAge: 7 * 24 * 60 * 60 * 1000, sameSite: "lax", path: "/", secure: process.env.NODE_ENV === "production" });
       const { password: _, ...safeUser } = user;
       res.json({ user: safeUser, token });
     } catch (err) {
@@ -107,7 +114,9 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.post(api.auth.logout.path, (req, res) => {
     const token = req.headers.authorization?.replace("Bearer ", "") || req.cookies?.token;
-    if (token) sessions.delete(token);
+    if (token) {
+      deleteSession(token);
+    }
     res.clearCookie("token");
     res.json({ message: "تم تسجيل الخروج" });
   });
@@ -131,21 +140,29 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.post(api.users.create.path, authMiddleware("super_admin"), async (req, res) => {
     try {
-      const user = await storage.createUser(req.body);
+      const data = insertUserSchema.parse(req.body);
+      const user = await storage.createUser(data);
       const { password: _, ...safe } = user;
       await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_user", target: `user:${user.id}`, details: `إنشاء مستخدم: ${user.username}` });
       res.json(safe);
     } catch (err: any) {
-      if (err?.code === "23505") return res.status(400).json({ message: "اسم المستخدم موجود مسبقاً" });
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      if (err?.code === "ER_DUP_ENTRY") return res.status(400).json({ message: "اسم المستخدم موجود مسبقاً" });
       res.status(500).json({ message: "خطأ في إنشاء المستخدم" });
     }
   });
 
   app.patch("/api/users/:id", authMiddleware("super_admin"), async (req, res) => {
-    const user = await storage.updateUser(Number(req.params.id), req.body);
-    if (!user) return res.status(404).json({ message: "المستخدم غير موجود" });
-    const { password: _, ...safe } = user;
-    res.json(safe);
+    try {
+      const data = updateUserSchema.parse(req.body);
+      const user = await storage.updateUser(Number(req.params.id), data);
+      if (!user) return res.status(404).json({ message: "المستخدم غير موجود" });
+      const { password: _, ...safe } = user;
+      res.json(safe);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث المستخدم" });
+    }
   });
 
   app.delete("/api/users/:id", authMiddleware("super_admin"), async (req, res) => {
@@ -185,9 +202,9 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // ======================
-  // WEBHOOK (public endpoint - no auth)
+  // WEBHOOK (public endpoint - rate limited)
   // ======================
-  app.post(api.webhook.receive.path, async (req, res) => {
+  app.post(api.webhook.receive.path, webhookLimiter, async (req, res) => {
     try {
       const input = api.webhook.receive.input.parse(req.body);
       const senderPhone = input.sender.phone || input.sender.id;
@@ -238,7 +255,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         });
 
         // Save message as blocked
-        await storage.createMessage({
+        const blockedMsg = await storage.createMessage({
           messageId: input.message.id,
           webhookId: input.webhook_id,
           senderName: input.sender.name,
@@ -250,6 +267,21 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           groupName: input.group?.name,
           responseMethod: "blocked_word",
         });
+
+        emitNewMessage({
+          id: blockedMsg?.id || input.message.id,
+          messageId: input.message.id,
+          senderName: input.sender.name,
+          senderPhone,
+          content: input.message.content,
+          platform: input.sender.platform,
+          isGroup,
+          groupName: input.group?.name,
+          status: "blocked",
+          responseMethod: "blocked_word",
+          createdAt: new Date().toISOString(),
+        });
+        try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
 
         return res.status(200).json({ status: "blocked_word", data: { message_id: input.message.id } });
       }
@@ -276,7 +308,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
       if (keywordResult.matched) {
         if (keywordResult.action === "ignore") {
-          await storage.createMessage({
+          const ignoredMsg = await storage.createMessage({
             messageId: input.message.id,
             webhookId: input.webhook_id,
             senderName: input.sender.name,
@@ -289,6 +321,19 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             responseMethod: "keyword_ignore",
             matchedRuleId: keywordResult.rule?.id,
           });
+          emitNewMessage({
+            id: ignoredMsg?.id || input.message.id,
+            messageId: input.message.id,
+            senderName: input.sender.name,
+            senderPhone,
+            content: input.message.content,
+            platform: input.sender.platform,
+            isGroup,
+            status: "ignored",
+            responseMethod: "keyword_ignore",
+            createdAt: new Date().toISOString(),
+          });
+          try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
           return res.status(200).json({ status: "ignored" });
         }
 
@@ -315,6 +360,21 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             matchedRuleId: keywordResult.rule?.id,
           });
 
+          emitNewMessage({
+            id: msg?.id || input.message.id,
+            messageId: input.message.id,
+            senderName: input.sender.name,
+            senderPhone,
+            content: input.message.content,
+            platform: input.sender.platform,
+            isGroup,
+            aiResponse: keywordResult.response,
+            status: "success",
+            responseMethod: keywordResult.action === "reply_template" ? "template" : "keyword",
+            createdAt: new Date().toISOString(),
+          });
+          try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
+
           return res.status(200).json({
             status: "success",
             data: { message_id: msg.messageId, response: { content: keywordResult.response } },
@@ -336,6 +396,20 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         responseMethod: "ai",
         matchedRuleId: keywordResult.rule?.id,
       });
+
+      emitNewMessage({
+        id: msg?.id || input.message.id,
+        messageId: input.message.id,
+        senderName: input.sender.name,
+        senderPhone,
+        content: input.message.content,
+        platform: input.sender.platform,
+        isGroup,
+        status: "processing",
+        responseMethod: "ai",
+        createdAt: new Date().toISOString(),
+      });
+      try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
 
       res.status(200).json({ status: "processing", data: { message_id: msg.messageId } });
 
@@ -367,17 +441,21 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
           const aiText = response.choices[0]?.message.content || aiCfg.fallbackResponse;
           await storage.updateMessage(msg.id, { status: "success", aiResponse: aiText });
+          emitMessageStatus(msg.messageId, "success");
+          try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
         } catch (error) {
           console.error("AI processing error:", error);
           const aiCfg = await storage.getAiConfig();
           await storage.updateMessage(msg.id, { status: "error", aiResponse: aiCfg.fallbackResponse });
+          emitMessageStatus(msg.messageId, "error");
+          try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
         }
       })();
     } catch (err) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.errors[0].message, field: err.errors[0].path.join(".") });
       }
-      if ((err as any).code === "23505") {
+      if ((err as any).code === "ER_DUP_ENTRY") {
         return res.status(400).json({ message: "تم معالجة هذا الـ Message ID مسبقاً" });
       }
       return res.status(500).json({ message: "خطأ داخلي في الخادم" });
@@ -405,18 +483,26 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.post(api.contacts.create.path, authMiddleware("moderator"), async (req, res) => {
     try {
-      const c = await storage.createContact(req.body);
+      const data = insertContactSchema.parse(req.body);
+      const c = await storage.createContact(data);
       res.json(c);
     } catch (err: any) {
-      if (err?.code === "23505") return res.status(400).json({ message: "رقم الهاتف موجود مسبقاً" });
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      if (err?.code === "ER_DUP_ENTRY") return res.status(400).json({ message: "رقم الهاتف موجود مسبقاً" });
       res.status(500).json({ message: "خطأ في إنشاء جهة الاتصال" });
     }
   });
 
   app.patch("/api/contacts/:id", authMiddleware("moderator"), async (req, res) => {
-    const c = await storage.updateContact(Number(req.params.id), req.body);
-    if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
-    res.json(c);
+    try {
+      const data = updateContactSchema.parse(req.body);
+      const c = await storage.updateContact(Number(req.params.id), data);
+      if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+      res.json(c);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث جهة الاتصال" });
+    }
   });
 
   app.delete("/api/contacts/:id", authMiddleware("admin"), async (req, res) => {
@@ -426,11 +512,16 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.post("/api/contacts/:id/block", authMiddleware("moderator"), async (req, res) => {
-    const { reason, duration } = req.body;
-    const c = await storage.blockContact(Number(req.params.id), reason, duration);
-    if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
-    await storage.createAuditLog({ userId: (req as any).user.userId, action: "block_contact", target: `contact:${req.params.id}`, details: reason });
-    res.json(c);
+    try {
+      const { reason, duration } = blockContactSchema.parse(req.body);
+      const c = await storage.blockContact(Number(req.params.id), reason, duration);
+      if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "block_contact", target: `contact:${req.params.id}`, details: reason });
+      res.json(c);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في حظر جهة الاتصال" });
+    }
   });
 
   app.post("/api/contacts/:id/unblock", authMiddleware("moderator"), async (req, res) => {
@@ -455,18 +546,26 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.post(api.groups.create.path, authMiddleware("admin"), async (req, res) => {
     try {
-      const g = await storage.createGroup(req.body);
+      const data = insertGroupSchema.parse(req.body);
+      const g = await storage.createGroup(data);
       res.json(g);
     } catch (err: any) {
-      if (err?.code === "23505") return res.status(400).json({ message: "المجموعة موجودة مسبقاً" });
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      if (err?.code === "ER_DUP_ENTRY") return res.status(400).json({ message: "المجموعة موجودة مسبقاً" });
       res.status(500).json({ message: "خطأ في إنشاء المجموعة" });
     }
   });
 
   app.patch("/api/groups/:id", authMiddleware("admin"), async (req, res) => {
-    const g = await storage.updateGroup(Number(req.params.id), req.body);
-    if (!g) return res.status(404).json({ message: "المجموعة غير موجودة" });
-    res.json(g);
+    try {
+      const data = updateGroupSchema.parse(req.body);
+      const g = await storage.updateGroup(Number(req.params.id), data);
+      if (!g) return res.status(404).json({ message: "المجموعة غير موجودة" });
+      res.json(g);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث المجموعة" });
+    }
   });
 
   app.delete("/api/groups/:id", authMiddleware("admin"), async (req, res) => {
@@ -488,15 +587,27 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.post(api.rules.create.path, authMiddleware("admin"), async (req, res) => {
-    const r = await storage.createKeywordRule(req.body);
-    await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_rule", target: `rule:${r.id}`, details: `قاعدة جديدة: ${r.name}` });
-    res.json(r);
+    try {
+      const data = insertKeywordRuleSchema.parse(req.body);
+      const r = await storage.createKeywordRule(data);
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_rule", target: `rule:${r.id}`, details: `قاعدة جديدة: ${r.name}` });
+      res.json(r);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في إنشاء القاعدة" });
+    }
   });
 
   app.patch("/api/rules/:id", authMiddleware("admin"), async (req, res) => {
-    const r = await storage.updateKeywordRule(Number(req.params.id), req.body);
-    if (!r) return res.status(404).json({ message: "القاعدة غير موجودة" });
-    res.json(r);
+    try {
+      const data = updateKeywordRuleSchema.parse(req.body);
+      const r = await storage.updateKeywordRule(Number(req.params.id), data);
+      if (!r) return res.status(404).json({ message: "القاعدة غير موجودة" });
+      res.json(r);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث القاعدة" });
+    }
   });
 
   app.delete("/api/rules/:id", authMiddleware("admin"), async (req, res) => {
@@ -506,9 +617,14 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.post(api.rules.test.path, authMiddleware(), async (req, res) => {
-    const { content, isGroup, platform } = req.body;
-    const result = await testMessage(content, isGroup || false, platform || "whatsapp");
-    res.json(result);
+    try {
+      const { content, isGroup, platform } = testRuleSchema.parse(req.body);
+      const result = await testMessage(content, isGroup, platform);
+      res.json(result);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في اختبار القاعدة" });
+    }
   });
 
   // ======================
@@ -526,18 +642,26 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.post(api.templates.create.path, authMiddleware("admin"), async (req, res) => {
     try {
-      const t = await storage.createTemplate(req.body);
+      const data = insertTemplateSchema.parse(req.body);
+      const t = await storage.createTemplate(data);
       res.json(t);
     } catch (err: any) {
-      if (err?.code === "23505") return res.status(400).json({ message: "اسم القالب موجود مسبقاً" });
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      if (err?.code === "ER_DUP_ENTRY") return res.status(400).json({ message: "اسم القالب موجود مسبقاً" });
       res.status(500).json({ message: "خطأ في إنشاء القالب" });
     }
   });
 
   app.patch("/api/templates/:id", authMiddleware("admin"), async (req, res) => {
-    const t = await storage.updateTemplate(Number(req.params.id), req.body);
-    if (!t) return res.status(404).json({ message: "القالب غير موجود" });
-    res.json(t);
+    try {
+      const data = updateTemplateSchema.parse(req.body);
+      const t = await storage.updateTemplate(Number(req.params.id), data);
+      if (!t) return res.status(404).json({ message: "القالب غير موجود" });
+      res.json(t);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث القالب" });
+    }
   });
 
   app.delete("/api/templates/:id", authMiddleware("admin"), async (req, res) => {
@@ -553,15 +677,27 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.post(api.blockedWords.create.path, authMiddleware("admin"), async (req, res) => {
-    const w = await storage.createBlockedWord(req.body);
-    await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_blocked_word", details: `كلمة محظورة: ${w.word}` });
-    res.json(w);
+    try {
+      const data = insertBlockedWordSchema.parse(req.body);
+      const w = await storage.createBlockedWord(data);
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_blocked_word", details: `كلمة محظورة: ${w.word}` });
+      res.json(w);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في إضافة الكلمة" });
+    }
   });
 
   app.patch("/api/blocked-words/:id", authMiddleware("admin"), async (req, res) => {
-    const w = await storage.updateBlockedWord(Number(req.params.id), req.body);
-    if (!w) return res.status(404).json({ message: "الكلمة غير موجودة" });
-    res.json(w);
+    try {
+      const data = updateBlockedWordSchema.parse(req.body);
+      const w = await storage.updateBlockedWord(Number(req.params.id), data);
+      if (!w) return res.status(404).json({ message: "الكلمة غير موجودة" });
+      res.json(w);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث الكلمة" });
+    }
   });
 
   app.delete("/api/blocked-words/:id", authMiddleware("admin"), async (req, res) => {
@@ -584,9 +720,15 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.patch(api.settings.updateAiConfig.path, authMiddleware("admin"), async (req, res) => {
-    const config = await storage.updateAiConfig(req.body);
-    await storage.createAuditLog({ userId: (req as any).user.userId, action: "update_ai_config", details: JSON.stringify(req.body) });
-    res.json(config);
+    try {
+      const data = updateAiConfigSchema.parse(req.body);
+      const config = await storage.updateAiConfig(data);
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "update_ai_config", details: JSON.stringify(data) });
+      res.json(config);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث إعدادات الذكاء" });
+    }
   });
 
   app.get(api.settings.antiSpam.path, authMiddleware(), async (_req, res) => {
@@ -594,8 +736,14 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.patch(api.settings.updateAntiSpam.path, authMiddleware("admin"), async (req, res) => {
-    const config = await storage.updateAntiSpamConfig(req.body);
-    res.json(config);
+    try {
+      const data = updateAntiSpamSchema.parse(req.body);
+      const config = await storage.updateAntiSpamConfig(data);
+      res.json(config);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث إعدادات مكافحة السبام" });
+    }
   });
 
   app.get(api.settings.autoReply.path, authMiddleware(), async (_req, res) => {
@@ -603,8 +751,14 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.patch(api.settings.updateAutoReply.path, authMiddleware("admin"), async (req, res) => {
-    const config = await storage.updateAutoReplySchedule(req.body);
-    res.json(config);
+    try {
+      const data = updateAutoReplySchema.parse(req.body);
+      const config = await storage.updateAutoReplySchedule(data);
+      res.json(config);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث إعدادات الرد التلقائي" });
+    }
   });
 
   app.get(api.settings.telegram.path, authMiddleware("admin"), async (_req, res) => {
@@ -612,12 +766,68 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.patch(api.settings.updateTelegram.path, authMiddleware("admin"), async (req, res) => {
-    const config = await storage.updateTelegramConfig(req.body);
-    res.json(config);
+    try {
+      const data = updateTelegramConfigSchema.parse(req.body);
+      const config = await storage.updateTelegramConfig(data);
+      // Reload telegram bot config after update
+      await telegramBot.reloadConfig();
+      res.json(config);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث إعدادات تيليجرام" });
+    }
+  });
+
+  // Test telegram connection
+  app.post(api.settings.testTelegram.path, authMiddleware("admin"), async (req, res) => {
+    try {
+      const result = await telegramBot.testConnection();
+      if (result.success) {
+        // Send test message if admin chat ID is configured
+        const config = await storage.getTelegramConfig();
+        if (config.adminChatId) {
+          await telegramBot.sendMessage(config.adminChatId, "✅ تم الاتصال بنجاح!\n\nهذه رسالة اختبار من نظام الإدارة.");
+          res.json({ success: true, message: "Bot connected and test message sent", botInfo: result.botInfo });
+        } else {
+          res.json({ success: true, message: "Bot connected but no admin chat ID configured", botInfo: result.botInfo });
+        }
+      } else {
+        res.json({ success: false, error: result.error });
+      }
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  });
+
+  // Get telegram forward logs
+  app.get(api.settings.telegramLogs.path, authMiddleware("admin"), async (_req, res) => {
+    try {
+      const logs = await storage.getTelegramForwardLogs();
+      res.json(logs);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
   });
 
   app.get(api.settings.whatsapp.path, authMiddleware("admin"), async (_req, res) => {
     res.json(await storage.getWhatsAppSessions());
+  });
+
+  // Bot Settings
+  app.get(api.settings.botSettings.path, authMiddleware(), async (_req, res) => {
+    res.json(await storage.getBotSettings());
+  });
+
+  app.patch(api.settings.updateBotSettings.path, authMiddleware("admin"), async (req, res) => {
+    try {
+      const data = updateBotSettingsSchema.parse(req.body);
+      const settings = await storage.updateBotSettings(data);
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "update_bot_settings", details: JSON.stringify(data) });
+      res.json(settings);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث إعدادات البوت" });
+    }
   });
 
   // ======================
@@ -703,14 +913,304 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // ======================
+  // QUEUE / SCHEDULED MESSAGES ROUTES
+  // ======================
+  const { messageQueue } = await import("./queue");
+  
+  // Get queue stats
+  app.get("/api/queue/stats", authMiddleware(), async (req, res) => {
+    try {
+      const stats = messageQueue.getStats();
+      res.json(stats);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Get all pending jobs
+  app.get("/api/queue/jobs", authMiddleware(), async (req, res) => {
+    try {
+      const jobs = messageQueue.getPendingJobs();
+      res.json(jobs);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Schedule a single message
+  app.post("/api/queue/schedule-message", authMiddleware(), async (req, res) => {
+    try {
+      const data = scheduleMessageSchema.parse(req.body);
+      
+      if (!data.contactId && !data.phone && !data.groupId) {
+        return res.status(400).json({ message: "contactId, phone, or groupId is required" });
+      }
+      
+      const jobId = messageQueue.addJob({
+        type: "scheduled_message",
+        payload: { contactId: data.contactId, phone: data.phone, groupId: data.groupId, content: data.content },
+        scheduledAt: new Date(data.scheduledAt),
+        priority: data.priority,
+        maxRetries: 3,
+      });
+      
+      res.json({ success: true, jobId });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: error.errors[0].message });
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Schedule a broadcast
+  app.post("/api/queue/schedule-broadcast", authMiddleware(), async (req, res) => {
+    try {
+      const data = scheduleBroadcastSchema.parse(req.body);
+      
+      if ((!data.contactIds || data.contactIds.length === 0) && (!data.groupIds || data.groupIds.length === 0)) {
+        return res.status(400).json({ message: "contactIds or groupIds are required" });
+      }
+      
+      const jobId = messageQueue.addJob({
+        type: "broadcast",
+        payload: { 
+          contactIds: data.contactIds, 
+          groupIds: data.groupIds, 
+          content: data.content,
+          delayBetweenMessages: data.delayBetweenMessages,
+        },
+        scheduledAt: new Date(data.scheduledAt),
+        priority: data.priority,
+        maxRetries: 2,
+      });
+      
+      res.json({ success: true, jobId });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: error.errors[0].message });
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Cancel a job
+  app.delete("/api/queue/jobs/:jobId", authMiddleware(), async (req, res) => {
+    try {
+      const jobId = Array.isArray(req.params.jobId) ? req.params.jobId[0] : req.params.jobId;
+      const success = messageQueue.cancelJob(jobId);
+      
+      if (!success) {
+        return res.status(404).json({ message: "Job not found" });
+      }
+      
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // ======================
   // INTEGRATION ROUTES (WhatsApp & Telegram)
   // ======================
   try {
-    const whatsappRouter = (await import("./integrations/whatsapp-routes")).default;
+    const { default: whatsappRouter, setupWhatsAppHandler } = await import("./integrations/whatsapp-routes");
     const telegramRouter = (await import("./integrations/telegram-routes")).default;
     app.use("/api/whatsapp", authMiddleware(), whatsappRouter);
     app.use("/api/telegram", authMiddleware(), telegramRouter);
+    
+    // Setup WhatsApp message handler to process incoming messages
+    setupWhatsAppHandler(async (msg) => {
+      try {
+        console.log(`[WhatsApp Handler] ========== NEW MESSAGE ==========`);
+        console.log(`[WhatsApp Handler] From: ${msg.senderName} (${msg.from})`);
+        console.log(`[WhatsApp Handler] Content: "${msg.body}"`);
+        console.log(`[WhatsApp Handler] IsGroup: ${msg.isGroup}`);
+        console.log(`[WhatsApp Handler] Timestamp: ${new Date(msg.timestamp).toISOString()}`);
+        
+        // Get bot settings
+        const botSettings = await storage.getBotSettings();
+        console.log(`[WhatsApp Handler] Bot active: ${botSettings.isActive}`);
+        
+        // Check if bot is active
+        if (!botSettings.isActive) {
+          console.log("[WhatsApp Handler] ❌ Bot is disabled");
+          return null;
+        }
+        
+        // Check message age (ignore old messages)
+        const messageAge = (Date.now() - msg.timestamp) / 1000;
+        console.log(`[WhatsApp Handler] Message age: ${messageAge}s (max: ${botSettings.maxMessageAge}s)`);
+        if (!botSettings.replyToOldMessages && messageAge > botSettings.maxMessageAge) {
+          console.log(`[WhatsApp Handler] ❌ Message too old`);
+          return null;
+        }
+        
+        // Check group/private settings
+        if (msg.isGroup && !botSettings.replyToGroups) {
+          console.log("[WhatsApp Handler] ❌ Group messages disabled");
+          return null;
+        }
+        
+        if (!msg.isGroup && !botSettings.replyToPrivate) {
+          console.log("[WhatsApp Handler] ❌ Private messages disabled");
+          return null;
+        }
+        
+        // Check allowed groups
+        if (msg.isGroup && botSettings.allowedGroups) {
+          const allowedGroupIds = botSettings.allowedGroups.split(",").map(s => s.trim()).filter(Boolean);
+          if (allowedGroupIds.length > 0 && !allowedGroupIds.includes(msg.groupId || "")) {
+            console.log(`[WhatsApp Handler] Group ${msg.groupId} not in allowed list`);
+            return null;
+          }
+        }
+        
+        // Extract phone number
+        const senderPhone = msg.from.replace("@c.us", "").replace("@g.us", "");
+        
+        // Forward to Telegram if keyword matches
+        try {
+          await telegramBot.forwardMessage({
+            messageId: msg.id,
+            senderPhone,
+            senderName: msg.senderName || "Unknown",
+            messageContent: msg.body,
+            isGroup: msg.isGroup,
+            groupName: msg.groupName,
+          });
+        } catch (telegramError) {
+          console.error("[WhatsApp Handler] Telegram forward error:", telegramError);
+        }
+        
+        // Check if contact is blocked
+        const contact = await storage.getContactByPhone(senderPhone);
+        if (botSettings.ignoreBlockedContacts && contact?.isBlocked) {
+          console.log(`[WhatsApp Handler] Contact ${senderPhone} is blocked`);
+          return null;
+        }
+        
+        // Check if only replying to new contacts
+        const isNewContact = !contact;
+        if (botSettings.replyToNewContactsOnly && !isNewContact) {
+          console.log("[WhatsApp Handler] Only replying to new contacts");
+          return null;
+        }
+        
+        // Auto-create or update contact
+        if (isNewContact) {
+          await storage.createContact({
+            phone: senderPhone,
+            name: msg.senderName || null,
+            platform: "whatsapp",
+            totalMessages: 1,
+            lastMessageAt: new Date() as any,
+          });
+        } else if (contact) {
+          await storage.updateContact(contact.id, {
+            totalMessages: (contact.totalMessages || 0) + 1,
+            lastMessageAt: new Date(),
+            name: msg.senderName || contact.name,
+          } as any);
+        }
+        
+        // Process through keyword engine
+        console.log(`[WhatsApp Handler] Processing through keyword engine...`);
+        const keywordResult = await processKeywordRules(msg.body, msg.isGroup, "whatsapp");
+        console.log(`[WhatsApp Handler] Keyword result: matched=${keywordResult.matched}, action=${keywordResult.action}, response=${keywordResult.response?.substring(0, 50) || 'none'}`);
+        
+        let response: string | null = null;
+        let responseMethod = "keyword";
+        
+        if (keywordResult.matched) {
+          console.log(`[WhatsApp Handler] ✓ Rule matched: ${keywordResult.rule?.name}`);
+          if (keywordResult.action === "ignore" || keywordResult.action === "block") {
+            console.log(`[WhatsApp Handler] Action: ${keywordResult.action}`);
+            responseMethod = keywordResult.action;
+          } else if (keywordResult.response) {
+            response = keywordResult.response;
+            console.log(`[WhatsApp Handler] Response to send: ${response?.substring(0, 50)}...`);
+          } else if (keywordResult.action === "forward_ai") {
+            // Forward to AI
+            try {
+              const aiConfig = await storage.getAiConfig();
+              if (aiConfig.isActive) {
+                const completion = await ai.chat.completions.create({
+                  model: aiConfig.model,
+                  messages: [
+                    { role: "system", content: aiConfig.systemPrompt },
+                    { role: "user", content: msg.body },
+                  ],
+                  temperature: parseFloat(aiConfig.temperature),
+                  max_tokens: aiConfig.maxTokens,
+                });
+                response = completion.choices[0]?.message?.content || aiConfig.fallbackResponse;
+                responseMethod = "ai";
+              }
+            } catch (err) {
+              console.error("[WhatsApp Handler] AI error:", err);
+              const aiConfig = await storage.getAiConfig();
+              response = aiConfig.fallbackResponse;
+              responseMethod = "ai_fallback";
+            }
+          }
+        } else if (isNewContact && botSettings.welcomeEnabled && botSettings.welcomeMessage) {
+          // Send welcome message for new contacts
+          response = botSettings.welcomeMessage;
+          responseMethod = "welcome";
+        }
+        
+        // Save message to database
+        if (botSettings.saveConversations) {
+          const savedMsg = await storage.createMessage({
+            messageId: msg.id,
+            webhookId: "whatsapp-live",
+            senderName: msg.senderName,
+            senderPhone,
+            senderPlatform: "whatsapp",
+            content: msg.body,
+            status: response ? "success" : "no_response",
+            aiResponse: response || undefined,
+            isGroup: msg.isGroup,
+            groupName: msg.groupName,
+            responseMethod,
+            matchedRuleId: keywordResult.rule?.id,
+            conversationId: senderPhone,
+          });
+          
+          // Emit real-time event to all connected clients
+          emitNewMessage({
+            id: savedMsg?.id || msg.id,
+            messageId: msg.id,
+            senderName: msg.senderName,
+            senderPhone,
+            content: msg.body,
+            platform: "whatsapp",
+            isGroup: msg.isGroup,
+            groupName: msg.groupName,
+            aiResponse: response,
+            status: response ? "success" : "no_response",
+            responseMethod,
+            createdAt: new Date().toISOString(),
+          });
+          
+          // Also emit stats update
+          try {
+            const stats = await storage.getMessageStats();
+            emitStatsUpdate(stats);
+          } catch (e) { /* ignore stats error */ }
+        }
+        
+        // Add typing delay if enabled
+        if (response && botSettings.replyDelay > 0) {
+          await new Promise(resolve => setTimeout(resolve, botSettings.replyDelay));
+        }
+        
+        return response;
+      } catch (error) {
+        console.error("[WhatsApp Handler] Error:", error);
+        return null;
+      }
+    });
+    
     console.log("✅ Integration routes loaded (WhatsApp, Telegram)");
+    console.log("✅ WhatsApp message handler connected to keyword engine");
   } catch (error) {
     console.log("⚠️ Integration routes not loaded:", (error as Error).message);
   }
