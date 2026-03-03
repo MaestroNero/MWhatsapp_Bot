@@ -169,13 +169,15 @@ router.post("/refresh-qr", async (req: Request, res: Response) => {
 
 /**
  * POST /api/whatsapp/send
- * Send a message
+ * Send a message (with optional base64 media)
  */
 router.post("/send", async (req: Request, res: Response) => {
   try {
-    const { to, message, mediaUrl, mediaType, caption } = req.body;
+    const { to, message, mediaUrl, mediaType, caption, mediaBase64, mediaMimetype, mediaFilename } = req.body;
 
-    if (!to || !message) {
+    console.log(`[WhatsApp Route] Send request: to=${to}, hasMessage=${!!message}, hasMediaBase64=${!!mediaBase64}, mediaMimetype=${mediaMimetype}, mediaFilename=${mediaFilename}, mediaType=${mediaType}, hasMediaUrl=${!!mediaUrl}`);
+
+    if (!to || (!message && !mediaBase64 && !mediaUrl)) {
       return res.status(400).json({ success: false, error: "Missing 'to' or 'message'" });
     }
 
@@ -184,13 +186,29 @@ router.post("/send", async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: "لا يمكن إرسال رسالة إلى الحالة/Status" });
     }
 
-    const result = await whatsappService.sendMessage({
+    const sendOptions: any = {
       to,
-      message,
-      mediaUrl,
-      mediaType,
+      message: message || caption || "",
       caption,
-    });
+    };
+
+    // Attach media — prefer base64, fallback to URL
+    if (mediaBase64 && mediaMimetype) {
+      sendOptions.mediaBase64 = mediaBase64;
+      sendOptions.mediaMimetype = mediaMimetype;
+      sendOptions.mediaFilename = mediaFilename;
+      sendOptions.mediaType = mediaType;
+      console.log(`[WhatsApp Route] 📎 Sending with base64 media: ${mediaMimetype}, filename=${mediaFilename}, base64Length=${mediaBase64.length}`);
+    } else if (mediaUrl) {
+      sendOptions.mediaUrl = mediaUrl;
+      sendOptions.mediaType = mediaType;
+      console.log(`[WhatsApp Route] 📎 Sending with mediaUrl: ${mediaUrl}`);
+    }
+
+    const result = await whatsappService.sendMessage(sendOptions);
+
+    // Determine if this was a media message
+    const hasMedia = !!(mediaBase64 || mediaUrl);
 
     // Save outgoing message to database
     if (result) {
@@ -204,8 +222,8 @@ router.post("/send", async (req: Request, res: Response) => {
           senderName: "أنت",
           senderPhone,
           senderPlatform: "whatsapp",
-          content: message,
-          messageType: mediaUrl ? (mediaType || "media") : "text",
+          content: message || (hasMedia ? `[${mediaFilename || "ملف"}]` : ""),
+          messageType: hasMedia ? (mediaType || "media") : "text",
           status: "sent",
           responseMethod: "manual",
           direction: "outbound",
@@ -254,7 +272,13 @@ router.post("/send", async (req: Request, res: Response) => {
 
     res.json({ success: result });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    console.error("[WhatsApp Route] Send error:", error.message, error.stack?.split("\n")[1]);
+    const errorMap: Record<string, string> = {
+      "WhatsApp client is not ready": "واتساب غير متصل - يرجى الانتظار حتى يتم الاتصال",
+      "Cannot send to status@broadcast": "لا يمكن الإرسال إلى الحالة",
+    };
+    const userMessage = errorMap[error.message] || `فشل الإرسال: ${error.message}`;
+    res.status(500).json({ success: false, error: userMessage });
   }
 });
 

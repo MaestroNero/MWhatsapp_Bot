@@ -426,7 +426,7 @@ export default function AIAgentsPage() {
 
   return (
     <Layout>
-      <div className="p-4 md:p-6 max-w-5xl mx-auto pb-20" dir="rtl">
+      <div className="p-4 md:p-6 w-full pb-20" dir="rtl">
         {/* Header */}
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-3">

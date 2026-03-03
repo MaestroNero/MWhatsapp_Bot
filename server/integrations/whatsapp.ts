@@ -4,6 +4,14 @@
  */
 
 import { EventEmitter } from "events";
+import * as fs from "fs";
+import * as path from "path";
+
+// Ensure media directory exists
+const MEDIA_DIR = path.resolve("./data/media");
+if (!fs.existsSync(MEDIA_DIR)) {
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+}
 
 // Pre-load qrcode library at module level for faster QR generation
 let qrcodeLib: any = null;
@@ -26,6 +34,9 @@ export interface WhatsAppMessage {
   hasMedia: boolean;
   mediaType?: string;
   mediaUrl?: string;
+  mediaFilename?: string;
+  mediaMimetype?: string;
+  mediaPath?: string;
 }
 
 export interface WhatsAppStatus {
@@ -41,7 +52,10 @@ export interface SendMessageOptions {
   to: string;
   message: string;
   mediaUrl?: string;
-  mediaType?: "image" | "document" | "audio" | "video";
+  mediaBase64?: string;
+  mediaMimetype?: string;
+  mediaFilename?: string;
+  mediaType?: string;
   caption?: string;
 }
 
@@ -63,6 +77,7 @@ class WhatsAppService extends EventEmitter {
   private cacheCleanupInterval: ReturnType<typeof setInterval> | null = null;
   private reconnectAttempts: number = 0;
   private maxReconnectAttempts: number = 3;
+  private unblockTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
 
   constructor() {
     super();
@@ -411,6 +426,30 @@ class WhatsAppService extends EventEmitter {
             mediaType: msg.type !== "chat" ? msg.type : undefined,
           };
 
+          // Download media if present
+          if (msg.hasMedia) {
+            try {
+              const media = await msg.downloadMedia();
+              if (media && media.data) {
+                const ext = (media.mimetype || "application/octet-stream").split("/")[1]?.split(";")[0] || "bin";
+                const filename = `${Date.now()}_${msg.id._serialized.replace(/[^a-zA-Z0-9]/g, "_")}.${ext}`;
+                const filepath = path.join(MEDIA_DIR, filename);
+                
+                // Save media to disk
+                fs.writeFileSync(filepath, Buffer.from(media.data, "base64"));
+                
+                whatsappMsg.mediaFilename = media.filename || filename;
+                whatsappMsg.mediaMimetype = media.mimetype;
+                whatsappMsg.mediaPath = filename; // relative to MEDIA_DIR
+                whatsappMsg.mediaUrl = `/api/media/${filename}`;
+                
+                console.log(`[WhatsApp] 📎 Media saved: ${filename} (${media.mimetype}, ${(Buffer.from(media.data, "base64").length / 1024).toFixed(1)} KB)`);
+              }
+            } catch (mediaErr) {
+              console.error(`[WhatsApp] ⚠️ Failed to download media:`, (mediaErr as Error).message);
+            }
+          }
+
           this.status.lastActivity = new Date();
           this.emit("message", whatsappMsg);
 
@@ -474,13 +513,44 @@ class WhatsAppService extends EventEmitter {
 
     try {
       const chatId = options.to.includes("@") ? options.to : `${options.to}@c.us`;
+      console.log(`[WhatsApp] sendMessage: chatId=${chatId}, hasBase64=${!!options.mediaBase64}, hasMimetype=${!!options.mediaMimetype}, hasMediaUrl=${!!options.mediaUrl}, messageLen=${options.message?.length || 0}`);
 
-      if (options.mediaUrl) {
-        const { MessageMedia } = await import("whatsapp-web.js");
-        const media = await MessageMedia.fromUrl(options.mediaUrl);
+      if (options.mediaBase64 && options.mediaMimetype) {
+        // Send from base64 data (uploaded file)
+        const wwjs = await import("whatsapp-web.js");
+        const MessageMedia = wwjs.MessageMedia || (wwjs as any).default?.MessageMedia;
+        // Validate base64 data
+        if (options.mediaBase64.length < 10) {
+          throw new Error("بيانات الملف فارغة أو تالفة");
+        }
+        console.log(`[WhatsApp] Creating MessageMedia: mimetype=${options.mediaMimetype}, base64len=${options.mediaBase64.length}, filename=${options.mediaFilename}`);
+        const media = new MessageMedia(
+          options.mediaMimetype,
+          options.mediaBase64,
+          options.mediaFilename || undefined
+        );
         await this.client.sendMessage(chatId, media, {
-          caption: options.caption || options.message,
+          caption: options.caption || options.message || undefined,
         });
+        console.log(`[WhatsApp] 📎 Sent media (${options.mediaMimetype}) to ${chatId}`);
+      } else if (options.mediaUrl) {
+        const wwjs2 = await import("whatsapp-web.js");
+        const MessageMedia = wwjs2.MessageMedia || (wwjs2 as any).default?.MessageMedia;
+        // Check if it's a local file path
+        if (options.mediaUrl.startsWith("/api/media/") || options.mediaUrl.startsWith("./") || options.mediaUrl.startsWith("/")) {
+          const filePath = options.mediaUrl.startsWith("/api/media/")
+            ? path.join(MEDIA_DIR, options.mediaUrl.replace("/api/media/", ""))
+            : options.mediaUrl;
+          const media = MessageMedia.fromFilePath(filePath);
+          await this.client.sendMessage(chatId, media, {
+            caption: options.caption || options.message || undefined,
+          });
+        } else {
+          const media = await MessageMedia.fromUrl(options.mediaUrl);
+          await this.client.sendMessage(chatId, media, {
+            caption: options.caption || options.message || undefined,
+          });
+        }
       } else {
         await this.client.sendMessage(chatId, options.message);
       }
@@ -917,6 +987,201 @@ class WhatsAppService extends EventEmitter {
     if (this.cacheCleanupInterval) {
       clearInterval(this.cacheCleanupInterval);
       this.cacheCleanupInterval = null;
+    }
+  }
+
+  /**
+   * Block a contact on WhatsApp (real block)
+   * Uses multiple approaches with retry for reliability
+   */
+  async blockContact(phone: string): Promise<boolean> {
+    if (!this.client || !this.status.isReady) {
+      console.log(`[WhatsApp] Cannot block ${phone} - client not ready`);
+      return false;
+    }
+    const chatId = phone.includes("@") ? phone : `${phone}@c.us`;
+    
+    // Approach 1: Direct contact.block()
+    try {
+      const contact = await this.client.getContactById(chatId);
+      if (contact && typeof contact.block === 'function') {
+        await contact.block();
+        console.log(`[WhatsApp] \u2705 Real WhatsApp block applied via contact.block(): ${phone}`);
+        return true;
+      }
+      console.log(`[WhatsApp] contact.block() not available for ${phone}, trying fallback...`);
+    } catch (error: any) {
+      console.log(`[WhatsApp] contact.block() failed for ${phone}: ${error.message}, trying fallback...`);
+    }
+    
+    // Approach 2: Get chat then block contact through chat
+    try {
+      const chat = await this.client.getChatById(chatId);
+      if (chat && (chat as any).contact && typeof (chat as any).contact.block === 'function') {
+        await (chat as any).contact.block();
+        console.log(`[WhatsApp] \u2705 Real WhatsApp block applied via chat.contact.block(): ${phone}`);
+        return true;
+      }
+      console.log(`[WhatsApp] chat.contact.block() not available for ${phone}, trying WWebJS internal...`);
+    } catch (error: any) {
+      console.log(`[WhatsApp] chat.contact.block() failed for ${phone}: ${error.message}, trying WWebJS internal...`);
+    }
+    
+    // Approach 3: Use WWebJS internal API via pupPage
+    try {
+      if (this.client.pupPage) {
+        const result = await this.client.pupPage.evaluate(async (contactId: string) => {
+          try {
+            // @ts-ignore - WWebJS internal
+            const contact = await window.WWebJS?.getContact(contactId) 
+              || await (window as any).Store?.Contact?.get(contactId);
+            if (contact && typeof contact.block === 'function') {
+              await contact.block();
+              return { success: true, method: 'WWebJS.getContact' };
+            }
+            // Try via ContactCollection
+            // @ts-ignore
+            const store = (window as any).Store;
+            if (store?.BlockContact) {
+              await store.BlockContact.blockContact(contactId);
+              return { success: true, method: 'Store.BlockContact' };
+            }
+            return { success: false, error: 'No blocking method found in internal API' };
+          } catch (e: any) {
+            return { success: false, error: e.message || String(e) };
+          }
+        }, chatId);
+        
+        if (result?.success) {
+          console.log(`[WhatsApp] \u2705 Real WhatsApp block applied via internal API (${result.method}): ${phone}`);
+          return true;
+        }
+        console.log(`[WhatsApp] Internal API block failed for ${phone}: ${result?.error}`);
+      }
+    } catch (error: any) {
+      console.log(`[WhatsApp] pupPage block failed for ${phone}: ${error.message}`);
+    }
+    
+    // Approach 4: Retry contact.block() after a short delay (contact may need time to load)
+    try {
+      await new Promise(r => setTimeout(r, 2000));
+      const contact = await this.client.getContactById(chatId);
+      if (contact && typeof contact.block === 'function') {
+        await contact.block();
+        console.log(`[WhatsApp] \u2705 Real WhatsApp block applied via retry: ${phone}`);
+        return true;
+      }
+    } catch (error: any) {
+      console.log(`[WhatsApp] Retry block also failed for ${phone}: ${error.message}`);
+    }
+    
+    console.error(`[WhatsApp] ❌ ALL block methods failed for ${phone} - contact will only be soft-blocked in DB`);
+    return false;
+  }
+
+  /**
+   * Unblock a contact on WhatsApp (real unblock)
+   * Uses multiple approaches for reliability
+   */
+  async unblockContact(phone: string): Promise<boolean> {
+    if (!this.client || !this.status.isReady) {
+      console.log(`[WhatsApp] Cannot unblock ${phone} - client not ready`);
+      return false;
+    }
+    const chatId = phone.includes("@") ? phone : `${phone}@c.us`;
+    
+    // Approach 1: Direct contact.unblock()
+    try {
+      const contact = await this.client.getContactById(chatId);
+      if (contact && typeof contact.unblock === 'function') {
+        await contact.unblock();
+        console.log(`[WhatsApp] \u2705 Real WhatsApp unblock applied: ${phone}`);
+        return true;
+      }
+    } catch (error: any) {
+      console.log(`[WhatsApp] contact.unblock() failed for ${phone}: ${error.message}`);
+    }
+    
+    // Approach 2: Via chat.contact
+    try {
+      const chat = await this.client.getChatById(chatId);
+      if (chat && (chat as any).contact && typeof (chat as any).contact.unblock === 'function') {
+        await (chat as any).contact.unblock();
+        console.log(`[WhatsApp] \u2705 Real WhatsApp unblock applied via chat.contact: ${phone}`);
+        return true;
+      }
+    } catch (error: any) {
+      console.log(`[WhatsApp] chat.contact.unblock() failed for ${phone}: ${error.message}`);
+    }
+    
+    // Approach 3: Retry after delay
+    try {
+      await new Promise(r => setTimeout(r, 2000));
+      const contact = await this.client.getContactById(chatId);
+      if (contact && typeof contact.unblock === 'function') {
+        await contact.unblock();
+        console.log(`[WhatsApp] \u2705 Real WhatsApp unblock applied via retry: ${phone}`);
+        return true;
+      }
+    } catch (error: any) {
+      console.log(`[WhatsApp] Retry unblock failed for ${phone}: ${error.message}`);
+    }
+    
+    console.error(`[WhatsApp] ❌ All unblock methods failed for ${phone}`);
+    return false;
+  }
+
+  /**
+   * Schedule auto-unblock after duration (in seconds)
+   * Also performs real WhatsApp unblock + DB unblock
+   */
+  scheduleAutoUnblock(phone: string, durationSeconds: number, dbUnblockFn: (phone: string) => Promise<void>): void {
+    // Don't schedule for permanent blocks (duration = 0)
+    if (!durationSeconds || durationSeconds <= 0) {
+      console.log(`[WhatsApp] ⏰ Skipping auto-unblock for ${phone} (permanent block)`);
+      return;
+    }
+    
+    // Cancel any existing timer for this phone
+    this.cancelAutoUnblock(phone);
+    
+    const durationMs = durationSeconds * 1000;
+    const mins = Math.ceil(durationSeconds / 60);
+    console.log(`[WhatsApp] \u23F0 Scheduled auto-unblock for ${phone} in ${mins} minutes`);
+    
+    const timer = setTimeout(async () => {
+      try {
+        // Unblock in DB
+        await dbUnblockFn(phone);
+        // Unblock on WhatsApp
+        await this.unblockContact(phone);
+        console.log(`[WhatsApp] \u2705 Auto-unblock executed for ${phone}`);
+        // Send notification
+        try {
+          await this.sendMessage({
+            to: phone,
+            message: '\u2705 تم رفع الحظر عنك. يمكنك الآن إرسال الرسائل مجدداً. يرجى الالتزام بالقواعد.',
+          });
+        } catch (e) { /* silent */ }
+      } catch (error: any) {
+        console.error(`[WhatsApp] Auto-unblock error for ${phone}:`, error.message);
+      } finally {
+        this.unblockTimers.delete(phone);
+      }
+    }, durationMs);
+    
+    this.unblockTimers.set(phone, timer);
+  }
+
+  /**
+   * Cancel a scheduled auto-unblock
+   */
+  cancelAutoUnblock(phone: string): void {
+    const existing = this.unblockTimers.get(phone);
+    if (existing) {
+      clearTimeout(existing);
+      this.unblockTimers.delete(phone);
+      console.log(`[WhatsApp] \u23F0 Cancelled auto-unblock timer for ${phone}`);
     }
   }
 

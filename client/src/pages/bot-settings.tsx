@@ -1,18 +1,70 @@
 /**
- * Bot Settings Page - إعدادات البوت
- * Control how the bot responds to messages
+ * Bot Settings Page — Enhanced Professional Design
+ * إعدادات البوت مع تصميم احترافي وتجربة مستخدم عصرية
  */
 
 import { useState, useEffect } from "react";
 import { Layout } from "@/components/layout";
 import { useBotSettings, useUpdateBotSettings } from "@/hooks/use-api";
-import { 
-  Bot, MessageCircle, Users, Clock, Shield, Save, 
-  ToggleLeft, ToggleRight, SendHorizontal, BellRing
+import {
+  Bot, MessageCircle, Users, Clock, Shield, Save, Check,
+  ToggleLeft, ToggleRight, SendHorizontal, BellRing, Keyboard,
+  UserPlus, Timer, Database, Eye, Ban, Hourglass
 } from "lucide-react";
-import { motion } from "framer-motion";
+import { motion, AnimatePresence } from "framer-motion";
+import { useIsMobile } from "@/hooks/use-mobile";
+
+// ─── Skeleton ───
+function SkeletonPulse({ className }: { className?: string }) {
+  return <div className={`animate-pulse bg-white/5 rounded-xl ${className}`} />;
+}
+
+function BotSkeleton() {
+  return (
+    <div className="space-y-5">
+      <SkeletonPulse className="h-24 w-full" />
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <SkeletonPulse className="h-52" />
+        <SkeletonPulse className="h-52" />
+        <SkeletonPulse className="h-52" />
+        <SkeletonPulse className="h-52" />
+      </div>
+    </div>
+  );
+}
+
+// ─── Toggle Switch ───
+function ToggleSwitch({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button type="button" onClick={() => onChange(!checked)}
+      className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${checked ? "bg-primary" : "bg-gray-600"}`}>
+      <span className={`absolute top-[2px] w-5 h-5 rounded-full bg-white transition-transform ${checked ? "right-[2px]" : "left-[2px]"}`} />
+    </button>
+  );
+}
+
+// ─── Setting Row ───
+function SettingRow({ icon: Icon, color, bg, label, desc, children }: {
+  icon: any; color: string; bg: string; label: string; desc?: string; children: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between bg-black/20 border border-white/5 rounded-xl p-3.5 hover:border-white/10 transition-colors">
+      <div className="flex items-center gap-3 flex-1 min-w-0">
+        <div className={`w-9 h-9 rounded-lg ${bg} flex items-center justify-center shrink-0`}>
+          <Icon className={`w-4 h-4 ${color}`} />
+        </div>
+        <div className="min-w-0">
+          <p className="text-sm font-medium">{label}</p>
+          {desc && <p className="text-xs text-muted-foreground mt-0.5">{desc}</p>}
+        </div>
+      </div>
+      <div className="shrink-0 mr-2">{children}</div>
+    </div>
+  );
+}
 
 export default function BotSettingsPage() {
+  const isMobile = useIsMobile();
   const { data: botSettings, isLoading } = useBotSettings();
   const updateSettings = useUpdateBotSettings();
   const [form, setForm] = useState<any>(null);
@@ -25,287 +77,234 @@ export default function BotSettingsPage() {
   async function handleSave() {
     if (!form) return;
     setSaveStatus("saving");
-    // Exclude id and updatedAt from the update payload
     const { id, updatedAt, ...updateData } = form;
     await updateSettings.mutateAsync(updateData);
     setSaveStatus("saved");
     setTimeout(() => setSaveStatus("idle"), 2000);
   }
 
-  function Toggle({ checked, onChange, label, description }: { checked: boolean; onChange: (v: boolean) => void; label: string; description?: string }) {
-    return (
-      <label className="flex items-center justify-between p-4 bg-black/20 rounded-xl border border-white/5 hover:border-white/10 transition-colors cursor-pointer">
-        <div className="flex-1">
-          <span className="font-medium text-foreground">{label}</span>
-          {description && <p className="text-sm text-muted-foreground mt-0.5">{description}</p>}
-        </div>
-        <button
-          type="button"
-          onClick={() => onChange(!checked)}
-          className={`relative w-12 h-6 rounded-full transition-colors ${checked ? 'bg-primary' : 'bg-gray-600'}`}
-        >
-          <span className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-transform ${checked ? 'right-1' : 'left-1'}`} />
-        </button>
-      </label>
-    );
-  }
-
-  if (isLoading || !form) {
-    return (
-      <Layout>
-        <div className="flex items-center justify-center h-64">
-          <div className="animate-spin rounded-full h-8 w-8 border-2 border-primary border-t-transparent" />
-        </div>
-      </Layout>
-    );
-  }
-
   return (
     <Layout>
-      <div className="space-y-6">
-        {/* Header */}
-        <header className="flex items-center justify-between">
+      <div className="space-y-5 w-full" dir="rtl">
+
+        {/* ─── Header ─── */}
+        <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold flex items-center gap-3">
-              <Bot className="w-8 h-8 text-primary" />
+            <h1 className="text-xl sm:text-2xl font-bold flex items-center gap-2">
+              <Bot className="w-6 h-6 text-primary" />
               إعدادات البوت
             </h1>
-            <p className="text-muted-foreground mt-1">تحكم في سلوك البوت وكيفية الرد على الرسائل</p>
+            <p className="text-sm text-muted-foreground mt-0.5">تحكم في سلوك البوت وكيفية الرد على الرسائل</p>
           </div>
-          <button
-            onClick={handleSave}
-            disabled={updateSettings.isPending}
-            className={`px-6 py-2.5 rounded-xl flex items-center gap-2 font-medium transition-all ${
-              saveStatus === "saved" 
-                ? "bg-green-600 text-white" 
-                : "bg-primary text-primary-foreground hover:bg-primary/90"
-            }`}
-          >
-            <Save className="w-4 h-4" />
-            {saveStatus === "saving" ? "جاري الحفظ..." : saveStatus === "saved" ? "تم الحفظ!" : "حفظ الإعدادات"}
-          </button>
+          {form && (
+            <button onClick={handleSave} disabled={updateSettings.isPending}
+              className={`px-5 py-2.5 rounded-xl flex items-center gap-2 text-sm font-medium transition-all whitespace-nowrap ${
+                saveStatus === "saved"
+                  ? "bg-green-600 text-white"
+                  : "bg-primary text-primary-foreground hover:bg-primary/90"
+              }`}>
+              {saveStatus === "saving" ? (
+                <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+              ) : saveStatus === "saved" ? (
+                <Check className="w-4 h-4" />
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
+              {saveStatus === "saving" ? "جاري الحفظ..." : saveStatus === "saved" ? "تم الحفظ!" : "حفظ الإعدادات"}
+            </button>
+          )}
         </header>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Main Toggle */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="lg:col-span-2"
-          >
-            <div className={`p-6 rounded-2xl border ${form.isActive ? 'bg-primary/10 border-primary/30' : 'bg-red-500/10 border-red-500/30'}`}>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-4">
-                  {form.isActive ? (
-                    <ToggleRight className="w-10 h-10 text-primary" />
-                  ) : (
-                    <ToggleLeft className="w-10 h-10 text-red-500" />
-                  )}
+        {isLoading || !form ? <BotSkeleton /> : (
+          <div className="space-y-5">
+
+            {/* ═══ Main Toggle ═══ */}
+            <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
+              <div className={`p-4 sm:p-5 rounded-2xl border transition-colors ${
+                form.isActive ? "bg-green-500/5 border-green-500/20" : "bg-red-500/5 border-red-500/20"
+              }`}>
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-3">
+                    <div className={`w-12 h-12 rounded-xl flex items-center justify-center ${
+                      form.isActive ? "bg-green-500/15" : "bg-red-500/15"
+                    }`}>
+                      {form.isActive ? (
+                        <ToggleRight className="w-6 h-6 text-green-400" />
+                      ) : (
+                        <ToggleLeft className="w-6 h-6 text-red-400" />
+                      )}
+                    </div>
+                    <div>
+                      <h2 className="text-lg font-bold">{form.isActive ? "البوت مفعّل" : "البوت متوقف"}</h2>
+                      <p className="text-sm text-muted-foreground">
+                        {form.isActive ? "البوت يرد على الرسائل تلقائياً" : "البوت لا يرد على أي رسائل حالياً"}
+                      </p>
+                    </div>
+                  </div>
+                  <button onClick={() => setForm({ ...form, isActive: !form.isActive })}
+                    className={`px-5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                      form.isActive
+                        ? "bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                        : "bg-primary text-primary-foreground hover:bg-primary/90"
+                    }`}>
+                    {form.isActive ? "إيقاف البوت" : "تفعيل البوت"}
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+
+              {/* ─── Response Targets ─── */}
+              <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05 }}
+                className="bg-card/40 border border-white/10 rounded-2xl overflow-hidden">
+                <div className="p-4 border-b border-white/10 flex items-center gap-3">
+                  <div className="w-9 h-9 bg-blue-500/10 rounded-lg flex items-center justify-center">
+                    <MessageCircle className="w-4 h-4 text-blue-400" />
+                  </div>
                   <div>
-                    <h2 className="text-xl font-bold">
-                      {form.isActive ? "البوت مفعّل" : "البوت متوقف"}
-                    </h2>
-                    <p className="text-muted-foreground">
-                      {form.isActive ? "البوت يرد على الرسائل تلقائياً" : "البوت لا يرد على أي رسائل"}
-                    </p>
+                    <h3 className="font-semibold text-sm">أهداف الرد</h3>
+                    <p className="text-xs text-muted-foreground">تحديد أنواع المحادثات المسموحة</p>
                   </div>
                 </div>
-                <button
-                  onClick={() => setForm({ ...form, isActive: !form.isActive })}
-                  className={`px-6 py-3 rounded-xl font-medium transition-colors ${
-                    form.isActive 
-                      ? "bg-red-500/20 text-red-400 hover:bg-red-500/30" 
-                      : "bg-primary text-primary-foreground hover:bg-primary/90"
-                  }`}
-                >
-                  {form.isActive ? "إيقاف البوت" : "تفعيل البوت"}
-                </button>
-              </div>
-            </div>
-          </motion.div>
-
-          {/* Response Targets */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.1 }}
-            className="bg-card/40 border border-white/10 rounded-2xl p-6"
-          >
-            <div className="flex items-center gap-3 mb-4">
-              <MessageCircle className="w-6 h-6 text-primary" />
-              <h3 className="text-lg font-bold">أهداف الرد</h3>
-            </div>
-            <div className="space-y-3">
-              <Toggle
-                checked={form.replyToPrivate}
-                onChange={(v) => setForm({ ...form, replyToPrivate: v })}
-                label="الرد على المحادثات الخاصة"
-                description="الرد على الأفراد في المحادثات الخاصة"
-              />
-              <Toggle
-                checked={form.replyToGroups}
-                onChange={(v) => setForm({ ...form, replyToGroups: v })}
-                label="الرد في المجموعات"
-                description="الرد على الرسائل في المجموعات"
-              />
-              <Toggle
-                checked={form.replyToNewContactsOnly}
-                onChange={(v) => setForm({ ...form, replyToNewContactsOnly: v })}
-                label="الأرقام الجديدة فقط"
-                description="الرد فقط على الأرقام التي تتواصل لأول مرة"
-              />
-            </div>
-          </motion.div>
-
-          {/* Group Info */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.2 }}
-            className="bg-card/40 border border-white/10 rounded-2xl p-6"
-          >
-            <div className="flex items-center gap-3 mb-4">
-              <Users className="w-6 h-6 text-primary" />
-              <h3 className="text-lg font-bold">إعدادات المجموعات</h3>
-            </div>
-            
-            {form.replyToGroups ? (
-              <div className="space-y-4">
-                <div className="p-4 bg-green-500/10 border border-green-500/20 rounded-xl">
-                  <p className="text-sm text-green-400">
-                    ✓ البوت يرد على الرسائل في جميع المجموعات
-                  </p>
+                <div className="p-3 space-y-2">
+                  <SettingRow icon={MessageCircle} color="text-blue-400" bg="bg-blue-500/10"
+                    label="المحادثات الخاصة" desc="الرد على الأفراد">
+                    <ToggleSwitch checked={form.replyToPrivate} onChange={v => setForm({ ...form, replyToPrivate: v })} />
+                  </SettingRow>
+                  <SettingRow icon={Users} color="text-green-400" bg="bg-green-500/10"
+                    label="المجموعات" desc="الرد في المجموعات">
+                    <ToggleSwitch checked={form.replyToGroups} onChange={v => setForm({ ...form, replyToGroups: v })} />
+                  </SettingRow>
+                  <SettingRow icon={UserPlus} color="text-purple-400" bg="bg-purple-500/10"
+                    label="الأرقام الجديدة فقط" desc="أول تواصل فقط">
+                    <ToggleSwitch checked={form.replyToNewContactsOnly} onChange={v => setForm({ ...form, replyToNewContactsOnly: v })} />
+                  </SettingRow>
                 </div>
-                <p className="text-sm text-muted-foreground">
-                  عند تمكين الرد في المجموعات، سيقوم البوت بمعالجة جميع الرسائل التي تصل
-                  في أي مجموعة يتواجد فيها ويحاول مطابقتها مع القواعد المحددة.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-xl">
-                  <p className="text-sm text-yellow-400">
-                    ⚠ البوت لا يرد على رسائل المجموعات
-                  </p>
+              </motion.div>
+
+              {/* ─── Security ─── */}
+              <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}
+                className="bg-card/40 border border-white/10 rounded-2xl overflow-hidden">
+                <div className="p-4 border-b border-white/10 flex items-center gap-3">
+                  <div className="w-9 h-9 bg-red-500/10 rounded-lg flex items-center justify-center">
+                    <Shield className="w-4 h-4 text-red-400" />
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-sm">الأمان والحماية</h3>
+                    <p className="text-xs text-muted-foreground">تصفية الرسائل القديمة والمحظورين</p>
+                  </div>
                 </div>
-                <p className="text-sm text-muted-foreground">
-                  قم بتفعيل "الرد في المجموعات" من القسم أعلاه للسماح للبوت
-                  بالرد على الرسائل في المجموعات.
-                </p>
-              </div>
-            )}
-          </motion.div>
-
-          {/* Security Settings */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.3 }}
-            className="bg-card/40 border border-white/10 rounded-2xl p-6"
-          >
-            <div className="flex items-center gap-3 mb-4">
-              <Shield className="w-6 h-6 text-primary" />
-              <h3 className="text-lg font-bold">الأمان والحماية</h3>
-            </div>
-            <div className="space-y-3">
-              <Toggle
-                checked={form.ignoreBlockedContacts}
-                onChange={(v) => setForm({ ...form, ignoreBlockedContacts: v })}
-                label="تجاهل المحظورين"
-                description="عدم الرد على الأرقام المحظورة"
-              />
-              <Toggle
-                checked={form.replyToOldMessages}
-                onChange={(v) => setForm({ ...form, replyToOldMessages: v })}
-                label="الرد على الرسائل القديمة"
-                description="الرد على الرسائل التي وصلت قبل تشغيل البوت"
-              />
-              <div className="pt-2">
-                <label className="text-sm text-muted-foreground">الحد الأقصى لعمر الرسالة (ثانية)</label>
-                <input
-                  type="number"
-                  value={form.maxMessageAge}
-                  onChange={(e) => setForm({ ...form, maxMessageAge: Number(e.target.value) })}
-                  min={10}
-                  max={3600}
-                  className="w-full mt-1 bg-black/30 border border-white/10 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-primary/50"
-                />
-              </div>
-            </div>
-          </motion.div>
-
-          {/* Response Behavior */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.4 }}
-            className="bg-card/40 border border-white/10 rounded-2xl p-6"
-          >
-            <div className="flex items-center gap-3 mb-4">
-              <SendHorizontal className="w-6 h-6 text-primary" />
-              <h3 className="text-lg font-bold">سلوك الرد</h3>
-            </div>
-            <div className="space-y-4">
-              <Toggle
-                checked={form.showTypingIndicator}
-                onChange={(v) => setForm({ ...form, showTypingIndicator: v })}
-                label="إظهار 'جاري الكتابة'"
-                description="إظهار مؤشر الكتابة قبل إرسال الرد"
-              />
-              <Toggle
-                checked={form.saveConversations}
-                onChange={(v) => setForm({ ...form, saveConversations: v })}
-                label="حفظ المحادثات"
-                description="حفظ سجل المحادثات في قاعدة البيانات"
-              />
-              <div>
-                <label className="text-sm text-muted-foreground">تأخير الرد (مللي ثانية)</label>
-                <input
-                  type="number"
-                  value={form.replyDelay}
-                  onChange={(e) => setForm({ ...form, replyDelay: Number(e.target.value) })}
-                  min={0}
-                  max={10000}
-                  step={100}
-                  className="w-full mt-1 bg-black/30 border border-white/10 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-primary/50"
-                />
-                <p className="text-xs text-muted-foreground mt-1">لمحاكاة سرعة الكتابة البشرية</p>
-              </div>
-            </div>
-          </motion.div>
-
-          {/* Welcome Message */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.5 }}
-            className="lg:col-span-2 bg-card/40 border border-white/10 rounded-2xl p-6"
-          >
-            <div className="flex items-center gap-3 mb-4">
-              <BellRing className="w-6 h-6 text-primary" />
-              <h3 className="text-lg font-bold">رسالة الترحيب</h3>
-            </div>
-            <div className="space-y-4">
-              <Toggle
-                checked={form.welcomeEnabled}
-                onChange={(v) => setForm({ ...form, welcomeEnabled: v })}
-                label="تفعيل رسالة الترحيب"
-                description="إرسال رسالة ترحيب للأرقام الجديدة"
-              />
-              {form.welcomeEnabled && (
-                <div>
-                  <label className="text-sm text-muted-foreground">نص رسالة الترحيب</label>
-                  <textarea
-                    value={form.welcomeMessage || ""}
-                    onChange={(e) => setForm({ ...form, welcomeMessage: e.target.value })}
-                    placeholder="مرحباً بك! كيف يمكنني مساعدتك اليوم؟"
-                    className="w-full mt-1 bg-black/30 border border-white/10 rounded-xl px-4 py-3 resize-none h-24 focus:outline-none focus:ring-2 focus:ring-primary/50"
-                  />
+                <div className="p-3 space-y-2">
+                  <SettingRow icon={Ban} color="text-red-400" bg="bg-red-500/10"
+                    label="تجاهل المحظورين" desc="عدم الرد على المحظورين">
+                    <ToggleSwitch checked={form.ignoreBlockedContacts} onChange={v => setForm({ ...form, ignoreBlockedContacts: v })} />
+                  </SettingRow>
+                  <SettingRow icon={Hourglass} color="text-orange-400" bg="bg-orange-500/10"
+                    label="الرسائل القديمة" desc="الرد على رسائل قبل التشغيل">
+                    <ToggleSwitch checked={form.replyToOldMessages} onChange={v => setForm({ ...form, replyToOldMessages: v })} />
+                  </SettingRow>
+                  <div className="bg-black/20 border border-white/5 rounded-xl p-3.5">
+                    <div className="flex items-center gap-2 mb-2">
+                      <Timer className="w-3.5 h-3.5 text-muted-foreground" />
+                      <span className="text-sm font-medium">الحد الأقصى لعمر الرسالة</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <input type="range" min="10" max="3600" step="10" value={form.maxMessageAge}
+                        onChange={e => setForm({ ...form, maxMessageAge: Number(e.target.value) })}
+                        className="flex-1 accent-primary" />
+                      <span className="text-sm font-mono bg-black/30 border border-white/10 px-3 py-1 rounded-lg min-w-[60px] text-center">
+                        {form.maxMessageAge}s
+                      </span>
+                    </div>
+                  </div>
                 </div>
-              )}
+              </motion.div>
+
+              {/* ─── Response Behavior ─── */}
+              <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }}
+                className="bg-card/40 border border-white/10 rounded-2xl overflow-hidden">
+                <div className="p-4 border-b border-white/10 flex items-center gap-3">
+                  <div className="w-9 h-9 bg-cyan-500/10 rounded-lg flex items-center justify-center">
+                    <SendHorizontal className="w-4 h-4 text-cyan-400" />
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-sm">سلوك الرد</h3>
+                    <p className="text-xs text-muted-foreground">تخصيص كيفية إرسال الردود</p>
+                  </div>
+                </div>
+                <div className="p-3 space-y-2">
+                  <SettingRow icon={Keyboard} color="text-cyan-400" bg="bg-cyan-500/10"
+                    label="مؤشر الكتابة" desc="إظهار 'جاري الكتابة' قبل الرد">
+                    <ToggleSwitch checked={form.showTypingIndicator} onChange={v => setForm({ ...form, showTypingIndicator: v })} />
+                  </SettingRow>
+                  <SettingRow icon={Database} color="text-green-400" bg="bg-green-500/10"
+                    label="حفظ المحادثات" desc="حفظ السجل في قاعدة البيانات">
+                    <ToggleSwitch checked={form.saveConversations} onChange={v => setForm({ ...form, saveConversations: v })} />
+                  </SettingRow>
+                  <div className="bg-black/20 border border-white/5 rounded-xl p-3.5">
+                    <div className="flex items-center gap-2 mb-2">
+                      <Clock className="w-3.5 h-3.5 text-muted-foreground" />
+                      <span className="text-sm font-medium">تأخير الرد</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground mb-2">محاكاة سرعة الكتابة البشرية</p>
+                    <div className="flex items-center gap-3">
+                      <input type="range" min="0" max="10000" step="100" value={form.replyDelay}
+                        onChange={e => setForm({ ...form, replyDelay: Number(e.target.value) })}
+                        className="flex-1 accent-primary" />
+                      <span className="text-sm font-mono bg-black/30 border border-white/10 px-3 py-1 rounded-lg min-w-[70px] text-center">
+                        {form.replyDelay}ms
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </motion.div>
+
+              {/* ─── Welcome Message ─── */}
+              <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}
+                className="bg-card/40 border border-white/10 rounded-2xl overflow-hidden">
+                <div className="p-4 border-b border-white/10 flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 bg-yellow-500/10 rounded-lg flex items-center justify-center">
+                      <BellRing className="w-4 h-4 text-yellow-400" />
+                    </div>
+                    <div>
+                      <h3 className="font-semibold text-sm">رسالة الترحيب</h3>
+                      <p className="text-xs text-muted-foreground">تُرسل تلقائياً للأرقام الجديدة</p>
+                    </div>
+                  </div>
+                  <ToggleSwitch checked={form.welcomeEnabled} onChange={v => setForm({ ...form, welcomeEnabled: v })} />
+                </div>
+                <div className="p-3">
+                  <AnimatePresence>
+                    {form.welcomeEnabled ? (
+                      <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}>
+                        <textarea
+                          value={form.welcomeMessage || ""}
+                          onChange={e => setForm({ ...form, welcomeMessage: e.target.value })}
+                          placeholder="مرحباً بك! كيف يمكنني مساعدتك اليوم؟"
+                          rows={3}
+                          className="w-full bg-black/20 border border-white/10 rounded-xl px-3 py-2.5 text-sm resize-none focus:border-primary/50 focus:outline-none"
+                        />
+                        {/* Preview */}
+                        {form.welcomeMessage && (
+                          <div className="mt-2 bg-[#005c4b]/30 border border-green-500/10 rounded-xl p-3">
+                            <p className="text-xs text-muted-foreground mb-1">معاينة:</p>
+                            <p className="text-sm">{form.welcomeMessage}</p>
+                          </div>
+                        )}
+                      </motion.div>
+                    ) : (
+                      <div className="py-4 text-center text-xs text-muted-foreground">
+                        فعّل رسالة الترحيب لإرسالها تلقائياً للمتواصلين الجدد
+                      </div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              </motion.div>
             </div>
-          </motion.div>
-        </div>
+          </div>
+        )}
       </div>
     </Layout>
   );

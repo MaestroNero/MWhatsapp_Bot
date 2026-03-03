@@ -615,7 +615,7 @@ export default function WorkflowBuilder() {
   // ================================================================
   return (
     <Layout>
-      <div className="p-4 md:p-6 max-w-7xl mx-auto" dir="rtl">
+      <div className="p-4 md:p-6 w-full" dir="rtl">
         {/* العنوان */}
         <div className="flex items-center gap-3 mb-5">
           <div className="w-9 h-9 bg-gradient-to-br from-blue-500 to-purple-600 rounded-xl flex items-center justify-center">

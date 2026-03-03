@@ -222,6 +222,11 @@ export const antiSpamConfig = mysqlTable("anti_spam_config", {
   blockDuration: int("block_duration").notNull().default(3600),
   warningsBeforeBlock: int("warnings_before_block").notNull().default(3),
   blockLinksFromUnknown: boolean("block_links_from_unknown").notNull().default(false),
+  blockDelaySeconds: int("block_delay_seconds").notNull().default(5),
+  sendBlockNotification: boolean("send_block_notification").notNull().default(true),
+  blockNotificationMessage: text("block_notification_message"),
+  warningMessage: text("warning_message"),
+  warningExpiryDays: int("warning_expiry_days").notNull().default(7),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
@@ -460,6 +465,8 @@ export const updateContactSchema = z.object({
   category: z.string().max(30).optional(),
   tags: z.string().nullable().optional(),
   notes: z.string().nullable().optional(),
+  platform: z.string().max(30).optional(),
+  warnings: z.number().int().min(0).optional(),
 }).strict();
 
 export const blockContactSchema = z.object({
@@ -535,9 +542,14 @@ export const updateAntiSpamSchema = z.object({
   maxMessagesPerHour: z.number().int().min(1).max(10000).optional(),
   duplicateMessageWindow: z.number().int().min(0).max(3600).optional(),
   maxMessageLength: z.number().int().min(100).max(50000).optional(),
-  blockDuration: z.number().int().min(60).max(86400 * 30).optional(),
+  blockDuration: z.number().int().min(0).max(86400 * 30).optional(),
   warningsBeforeBlock: z.number().int().min(1).max(100).optional(),
   blockLinksFromUnknown: z.boolean().optional(),
+  blockDelaySeconds: z.number().int().min(0).max(30).optional(),
+  sendBlockNotification: z.boolean().optional(),
+  blockNotificationMessage: z.string().max(1000).optional().nullable(),
+  warningMessage: z.string().max(1000).optional().nullable(),
+  warningExpiryDays: z.number().int().min(0).max(365).optional(),
 }).strict();
 
 export const updateAutoReplySchema = z.object({

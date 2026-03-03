@@ -331,7 +331,7 @@ export default function BroadcastPage() {
   // ════════════════════════════════════════════════════════
   return (
     <Layout>
-      <div className="space-y-5 max-w-6xl mx-auto">
+      <div className="space-y-5 w-full">
         {/* ─── Header ─── */}
         <header className="flex items-center justify-between flex-wrap gap-3">
           <div>

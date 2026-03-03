@@ -77,6 +77,28 @@ export function useAnalyticsTopContacts(period: string) {
   });
 }
 
+export function useAnalyticsPreviousPeriod(period: string) {
+  return useQuery<{ total: number; inbound: number; outbound: number; aiResponded: number }>({
+    queryKey: ["analytics-previous-period", period],
+    queryFn: async () => {
+      const res = await fetch(`/api/analytics/previous-period?period=${period}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch");
+      return res.json();
+    },
+  });
+}
+
+export function useAnalyticsMediaStats(period: string) {
+  return useQuery<{ type: string; count: number }[]>({
+    queryKey: ["analytics-media-stats", period],
+    queryFn: async () => {
+      const res = await fetch(`/api/analytics/media-stats?period=${period}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch");
+      return res.json();
+    },
+  });
+}
+
 // ============ CONTACTS ============
 export function useContacts(filters?: { search?: string; category?: string; blocked?: string }) {
   const params = new URLSearchParams();
@@ -111,6 +133,36 @@ export function useContactMutations() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["contacts"] }),
   });
   return { create, update, remove, block, unblock };
+}
+
+// ============ PENALTIES ============
+export function usePenalizedContacts() {
+  return useFetch<any[]>("penalized-contacts", "/api/penalties/contacts", true, 5000);
+}
+
+export function usePenaltyMutations() {
+  const qc = useQueryClient();
+  const resetWarnings = useMutation({
+    mutationFn: (id: number) => apiRequest("POST", `/api/contacts/${id}/reset-warnings`),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["penalized-contacts"] }); qc.invalidateQueries({ queryKey: ["contacts"] }); },
+  });
+  const unblock = useMutation({
+    mutationFn: (id: number) => apiRequest("POST", `/api/contacts/${id}/unblock`),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["penalized-contacts"] }); qc.invalidateQueries({ queryKey: ["contacts"] }); },
+  });
+  const resetAllWarnings = useMutation({
+    mutationFn: () => apiRequest("POST", "/api/penalties/reset-all-warnings"),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["penalized-contacts"] }); qc.invalidateQueries({ queryKey: ["contacts"] }); },
+  });
+  const unblockAll = useMutation({
+    mutationFn: () => apiRequest("POST", "/api/penalties/unblock-all"),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["penalized-contacts"] }); qc.invalidateQueries({ queryKey: ["contacts"] }); },
+  });
+  const clearExpiredWarnings = useMutation({
+    mutationFn: () => apiRequest("POST", "/api/penalties/clear-expired-warnings"),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["penalized-contacts"] }); qc.invalidateQueries({ queryKey: ["contacts"] }); },
+  });
+  return { resetWarnings, unblock, resetAllWarnings, unblockAll, clearExpiredWarnings };
 }
 
 // ============ GROUPS ============
@@ -236,6 +288,23 @@ export function useBlockedWordMutations() {
 // ============ VIOLATIONS ============
 export function useViolations() {
   return useFetch<any[]>("violations", "/api/violations", true, 10000);
+}
+
+export function useViolationMutations() {
+  const qc = useQueryClient();
+  const remove = useMutation({
+    mutationFn: (id: number) => apiRequest("DELETE", `/api/violations/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["violations"] }),
+  });
+  const clearAll = useMutation({
+    mutationFn: () => apiRequest("DELETE", "/api/violations"),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["violations"] }),
+  });
+  const removeByPhone = useMutation({
+    mutationFn: (phone: string) => apiRequest("DELETE", `/api/violations/phone/${phone}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["violations"] }),
+  });
+  return { remove, clearAll, removeByPhone };
 }
 
 // ============ SETTINGS ============

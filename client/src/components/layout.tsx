@@ -327,7 +327,7 @@ export function Layout({ children }: LayoutProps) {
   );
 
   return (
-    <div className="min-h-screen bg-background text-foreground" dir="rtl">
+    <div className="min-h-screen bg-background text-foreground overflow-x-hidden" dir="rtl">
       {/* Mobile Header */}
       <header className="md:hidden fixed top-0 left-0 right-0 z-40 bg-card/80 backdrop-blur-xl border-b border-white/5">
         <div className="flex items-center justify-between px-4 py-3">
@@ -388,13 +388,13 @@ export function Layout({ children }: LayoutProps) {
         initial={false}
         animate={{ marginRight: isMobile ? 0 : (isSidebarCollapsed ? 80 : 260) }}
         transition={{ duration: 0.2, ease: "easeInOut" }}
-        className="min-h-screen pt-16 md:pt-0"
+        className="min-h-screen pt-16 md:pt-0 overflow-x-hidden"
       >
         {/* Subtle background gradient */}
-        <div className="fixed top-0 left-1/2 -translate-x-1/2 w-[1000px] h-[400px] bg-primary/5 blur-[150px] rounded-full pointer-events-none" />
+        <div className="fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-[1000px] h-[400px] bg-primary/5 blur-[150px] rounded-full pointer-events-none" />
         
-        <div className="relative z-10 p-4 md:p-6 lg:p-8">
-          <div className="max-w-6xl mx-auto">
+        <div className="relative z-10 p-3 sm:p-4 md:p-6 lg:p-8 w-full">
+          <div className="w-full overflow-hidden">
             {children}
           </div>
         </div>

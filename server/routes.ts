@@ -1,5 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { type Server } from "http";
+import * as fs from "fs";
+import * as path from "path";
 import { storage, verifyPassword } from "./storage";
 import { authMiddleware, createSession, deleteSession, saveSessions } from "./auth";
 import { api } from "@shared/routes";
@@ -16,8 +18,12 @@ import {
 } from "@shared/schema";
 import OpenAI from "openai";
 import { processKeywordRules, checkBlockedWords, testMessage } from "./keyword-engine";
+import { whatsappService } from "./integrations/whatsapp";
 import { telegramBot } from "./telegram-bot";
 import { emitNewMessage, emitMessageStatus, emitStatsUpdate, emitNotification, emitDataChanged } from "./websocket";
+import { db } from "./db";
+import { contacts, messages, violations, telegramForwardLog } from "@shared/schema";
+import { gt, lt, and, eq } from "drizzle-orm";
 import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 
@@ -102,6 +108,43 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   // Apply general API rate limit
   app.use("/api/", apiLimiter);
+
+  // ========================
+  // MEDIA SERVING ENDPOINT
+  // ========================
+  const MEDIA_DIR = path.resolve("./data/media");
+  app.get("/api/media/:filename", authMiddleware(), (req: Request, res: Response) => {
+    try {
+      const filename = req.params.filename;
+      // Security: prevent directory traversal
+      if (filename.includes("..") || filename.includes("/") || filename.includes("\\")) {
+        return res.status(400).json({ error: "Invalid filename" });
+      }
+      const filepath = path.join(MEDIA_DIR, filename);
+      if (!fs.existsSync(filepath)) {
+        return res.status(404).json({ error: "Media not found" });
+      }
+      // Determine content type from extension
+      const ext = path.extname(filename).toLowerCase();
+      const mimeMap: Record<string, string> = {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp",
+        ".mp4": "video/mp4", ".avi": "video/x-msvideo", ".mov": "video/quicktime", ".webm": "video/webm",
+        ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".opus": "audio/opus", ".m4a": "audio/mp4",
+        ".pdf": "application/pdf", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xls": "application/vnd.ms-excel", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".zip": "application/zip", ".rar": "application/x-rar-compressed",
+      };
+      const contentType = mimeMap[ext] || "application/octet-stream";
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      const stat = fs.statSync(filepath);
+      res.setHeader("Content-Length", stat.size);
+      fs.createReadStream(filepath).pipe(res);
+    } catch (err) {
+      console.error("[Media] Error serving file:", err);
+      res.status(500).json({ error: "Failed to serve media" });
+    }
+  });
 
   // Seed defaults on startup
   storage.seedDefaults().catch(console.error);
@@ -236,6 +279,18 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json(data);
   });
 
+  app.get("/api/analytics/previous-period", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const data = await storage.getAnalyticsPreviousPeriod(period);
+    res.json(data);
+  });
+
+  app.get("/api/analytics/media-stats", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const data = await storage.getAnalyticsMediaStats(period);
+    res.json(data);
+  });
+
   app.get("/api/analytics/export", authMiddleware(), async (req, res) => {
     const period = (req.query.period as string) || "7d";
     const rows = await storage.getAnalyticsExport(period);
@@ -280,8 +335,28 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json(msg);
   });
 
+  // Edit message content
+  app.patch("/api/messages/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const msg = await storage.getMessage(id);
+      if (!msg) return res.status(404).json({ message: "الرسالة غير موجودة" });
+      const { content } = req.body;
+      if (!content || typeof content !== "string" || content.trim().length === 0) {
+        return res.status(400).json({ message: "محتوى الرسالة مطلوب" });
+      }
+      await storage.updateMessage(id, { content: content.trim() });
+      const updated = await storage.getMessage(id);
+      emitDataChanged("messages");
+      res.json(updated);
+    } catch (error) {
+      res.status(500).json({ message: "فشل تعديل الرسالة" });
+    }
+  });
+
   app.delete("/api/messages/:id", authMiddleware("admin"), async (req, res) => {
     await storage.deleteMessage(Number(req.params.id));
+    emitDataChanged("messages");
     res.json({ message: "تم حذف الرسالة" });
   });
 
@@ -299,6 +374,11 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         // Check if block expired
         if (contact.blockExpiresAt && contact.blockExpiresAt < new Date()) {
           await storage.unblockContact(contact.id);
+          // Real WhatsApp unblock
+          if (contact.platform === "whatsapp" && contact.phone) {
+            await whatsappService.unblockContact(contact.phone);
+            whatsappService.cancelAutoUnblock(contact.phone);
+          }
         } else {
           return res.status(200).json({ status: "blocked", data: { message_id: input.message.id } });
         }
@@ -316,14 +396,52 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       // 3. Check blocked words
       const blockedCheck = await checkBlockedWords(input.message.content);
       if (blockedCheck.blocked) {
+        // Get anti-spam config for dynamic thresholds
+        const spamConfig = await storage.getAntiSpamConfig();
+        const warningsThreshold = spamConfig.warningsBeforeBlock || 3;
+        const blockDurationSec = spamConfig.blockDuration || 3600;
+        const blockDelay = ((spamConfig as any).blockDelaySeconds ?? 5) * 1000;
+        const shouldNotify = (spamConfig as any).sendBlockNotification !== false;
+        const customBlockMsg = (spamConfig as any).blockNotificationMessage || null;
+        
         // Auto-create or update contact, log violation
         const existingContact = contact || await storage.getContactByPhone(senderPhone);
         if (existingContact) {
           const newWarnings = (existingContact.warnings || 0) + 1;
           await storage.updateContact(existingContact.id, { warnings: newWarnings } as any);
-          // Auto block after 3 warnings for high severity
-          if (blockedCheck.severity === "high" || newWarnings >= 3) {
-            await storage.blockContact(existingContact.id, `كلمة محظورة: ${blockedCheck.word}`, 3600);
+          // Auto block based on config thresholds
+          if (blockedCheck.severity === "high" || newWarnings >= warningsThreshold) {
+            await storage.blockContact(existingContact.id, `كلمة محظورة: ${blockedCheck.word}`, blockDurationSec);
+            // Delayed real WhatsApp block: send notification first, then block after configured delay
+            if (existingContact.platform === "whatsapp" && existingContact.phone) {
+              const blockPhone = existingContact.phone;
+              const blockDur = blockDurationSec;
+              const durationText = blockDur === 0 ? "دائم" : blockDur >= 86400 ? `${Math.floor(blockDur / 86400)} يوم` : blockDur >= 3600 ? `${Math.floor(blockDur / 3600)} ساعة` : `${Math.ceil(blockDur / 60)} دقيقة`;
+              // Send block notification BEFORE blocking (if enabled)
+              if (shouldNotify) {
+                try {
+                  const notifMsg = customBlockMsg
+                    ? customBlockMsg.replace('{duration}', durationText).replace('{reason}', `كلمة محظورة (${blockedCheck.word})`)
+                    : `🚫 تم حظرك لمدة ${durationText} بسبب مخالفة السياسة.\nالسبب: كلمة محظورة (${blockedCheck.word})\n\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+                  await whatsappService.sendMessage({ to: blockPhone, message: notifMsg });
+                } catch (e) { /* silent */ }
+              }
+              // Delay then apply real block
+              setTimeout(async () => {
+                try {
+                  console.log(`[WhatsApp] ⏰ Delayed block timer fired for ${blockPhone} (keyword match), applying real block...`);
+                  const blockResult = await whatsappService.blockContact(blockPhone);
+                  console.log(`[WhatsApp] 🔒 Delayed block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${blockPhone}`);
+                  if (blockDur > 0) {
+                    whatsappService.scheduleAutoUnblock(blockPhone, blockDur, async (phone: string) => {
+                      const c = await storage.getContactByPhone(phone);
+                      if (c) await storage.unblockContact(c.id);
+                      emitDataChanged("contacts", "updated");
+                    });
+                  }
+                } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+              }, blockDelay);
+            }
           }
         }
 
@@ -421,7 +539,41 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
         if (keywordResult.action === "block") {
           const existingContact = await storage.getContactByPhone(senderPhone);
-          if (existingContact) await storage.blockContact(existingContact.id, "Auto-blocked by rule");
+          if (existingContact) {
+            const spamCfg = await storage.getAntiSpamConfig();
+            const dur = spamCfg.blockDuration || 3600;
+            const kwBlockDelay = ((spamCfg as any).blockDelaySeconds ?? 5) * 1000;
+            const kwShouldNotify = (spamCfg as any).sendBlockNotification !== false;
+            const kwCustomBlockMsg = (spamCfg as any).blockNotificationMessage || null;
+            await storage.blockContact(existingContact.id, "Auto-blocked by rule", dur);
+            // Real WhatsApp block with delay + schedule auto-unblock
+            if (existingContact.platform === "whatsapp" && existingContact.phone) {
+              const kwBlockPhone = existingContact.phone;
+              const durationText = dur === 0 ? "دائم" : dur >= 86400 ? `${Math.floor(dur / 86400)} يوم` : dur >= 3600 ? `${Math.floor(dur / 3600)} ساعة` : `${Math.ceil(dur / 60)} دقيقة`;
+              if (kwShouldNotify) {
+                try {
+                  const notifMsg = kwCustomBlockMsg
+                    ? kwCustomBlockMsg.replace('{duration}', durationText).replace('{reason}', `قاعدة: ${keywordResult.rule?.name || 'auto'}`)
+                    : `🚫 تم حظرك لمدة ${durationText} بسبب مخالفة القواعد.\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+                  await whatsappService.sendMessage({ to: kwBlockPhone, message: notifMsg });
+                } catch (e) { /* silent */ }
+              }
+              setTimeout(async () => {
+                try {
+                  console.log(`[WhatsApp] ⏰ Delayed block timer fired for ${kwBlockPhone} (keyword rule), applying real block...`);
+                  const blockResult = await whatsappService.blockContact(kwBlockPhone);
+                  console.log(`[WhatsApp] 🔒 Delayed block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${kwBlockPhone} (keyword rule)`);
+                  if (dur > 0) {
+                    whatsappService.scheduleAutoUnblock(kwBlockPhone, dur, async (phone: string) => {
+                      const c = await storage.getContactByPhone(phone);
+                      if (c) await storage.unblockContact(c.id);
+                      emitDataChanged("contacts", "updated");
+                    });
+                  }
+                } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+              }, kwBlockDelay);
+            }
+          }
           return res.status(200).json({ status: "blocked" });
         }
 
@@ -591,8 +743,42 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.patch("/api/contacts/:id", authMiddleware("moderator"), async (req, res) => {
     try {
       const data = updateContactSchema.parse(req.body);
-      const c = await storage.updateContact(Number(req.params.id), data);
+      const contactId = Number(req.params.id);
+      
+      // Get old contact first to check if name changed
+      const oldContact = await storage.getContact(contactId);
+      if (!oldContact) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+      
+      const c = await storage.updateContact(contactId, data);
       if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+      
+      // If name changed, propagate to all related records
+      if (data.name && data.name !== oldContact.name && oldContact.phone) {
+        const phone = oldContact.phone;
+        const newName = data.name;
+        try {
+          // Update sender_name in messages table
+          await db.update(messages)
+            .set({ senderName: newName })
+            .where(eq(messages.senderPhone, phone));
+          
+          // Update contact_name in violations table
+          await db.update(violations)
+            .set({ contactName: newName })
+            .where(eq(violations.contactPhone, phone));
+          
+          // Update sender_name in telegram_forward_log table
+          await db.update(telegramForwardLog)
+            .set({ senderName: newName })
+            .where(eq(telegramForwardLog.senderPhone, phone));
+          
+          console.log(`[Contacts] Name propagated: "${oldContact.name}" → "${newName}" for ${phone} (messages + violations + telegram logs)`);
+        } catch (propagateErr) {
+          console.error(`[Contacts] Name propagation error:`, propagateErr);
+          // Don't fail the main request — contact was already updated
+        }
+      }
+      
       emitDataChanged("contacts", "updated");
       res.json(c);
     } catch (err: any) {
@@ -613,6 +799,40 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const { reason, duration } = blockContactSchema.parse(req.body);
       const c = await storage.blockContact(Number(req.params.id), reason, duration);
       if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+      // Delayed real WhatsApp block: send notification first, wait configured delay, then block
+      if (c.phone && c.platform === "whatsapp") {
+        const spamConfig = await storage.getAntiSpamConfig();
+        const blockDelay = ((spamConfig as any).blockDelaySeconds ?? 5) * 1000;
+        const shouldNotify = (spamConfig as any).sendBlockNotification !== false;
+        const customBlockMsg = (spamConfig as any).blockNotificationMessage || null;
+        const blockPhone = c.phone;
+        const blockDur = duration || 0;
+        const durationText = blockDur === 0 ? "دائم" : blockDur >= 86400 ? `${Math.floor(blockDur / 86400)} يوم` : blockDur >= 3600 ? `${Math.floor(blockDur / 3600)} ساعة` : `${Math.ceil(blockDur / 60)} دقيقة`;
+        // Send block notification BEFORE blocking (if enabled)
+        if (shouldNotify) {
+          try {
+            const notifMsg = customBlockMsg
+              ? customBlockMsg.replace('{duration}', durationText).replace('{reason}', reason || 'مخالفة السياسة')
+              : `🚫 تم حظرك لمدة ${durationText}.\nالسبب: ${reason || 'مخالفة السياسة'}\n\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+            await whatsappService.sendMessage({ to: blockPhone, message: notifMsg });
+          } catch (e) { /* silent */ }
+        }
+        // Delay then apply real block
+        setTimeout(async () => {
+          try {
+            console.log(`[WhatsApp] ⏰ Delayed manual block timer fired for ${blockPhone}, applying real block...`);
+            const blockResult = await whatsappService.blockContact(blockPhone);
+            console.log(`[WhatsApp] 🔒 Delayed manual block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${blockPhone}`);
+            if (blockDur > 0) {
+              whatsappService.scheduleAutoUnblock(blockPhone, blockDur, async (phone: string) => {
+                const contact = await storage.getContactByPhone(phone);
+                if (contact) await storage.unblockContact(contact.id);
+                emitDataChanged("contacts", "updated");
+              });
+            }
+          } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+        }, blockDelay);
+      }
       await storage.createAuditLog({ userId: (req as any).user.userId, action: "block_contact", target: `contact:${req.params.id}`, details: reason });
       emitDataChanged("contacts", "updated");
       res.json(c);
@@ -625,9 +845,100 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.post("/api/contacts/:id/unblock", authMiddleware("moderator"), async (req, res) => {
     const c = await storage.unblockContact(Number(req.params.id));
     if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+    // Real WhatsApp unblock
+    if (c.phone && c.platform === "whatsapp") {
+      await whatsappService.unblockContact(c.phone);
+      whatsappService.cancelAutoUnblock(c.phone);
+    }
     await storage.createAuditLog({ userId: (req as any).user.userId, action: "unblock_contact", target: `contact:${req.params.id}` });
     emitDataChanged("contacts", "updated");
     res.json(c);
+  });
+
+  // ======================
+  // PENALTIES MANAGEMENT (Security Page)
+  // ======================
+  
+  // Get all penalized contacts (blocked or with warnings > 0)
+  app.get("/api/penalties/contacts", authMiddleware(), async (_req, res) => {
+    try {
+      const allContacts = await storage.getContacts();
+      const penalized = allContacts.filter((c: any) => c.isBlocked || (c.warnings && c.warnings > 0));
+      res.json(penalized);
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في جلب العقوبات" });
+    }
+  });
+
+  // Reset warnings for a contact  
+  app.post("/api/contacts/:id/reset-warnings", authMiddleware("moderator"), async (req, res) => {
+    try {
+      const c = await storage.updateContact(Number(req.params.id), { warnings: 0 } as any);
+      if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "reset_warnings", target: `contact:${req.params.id}` });
+      emitDataChanged("contacts", "updated");
+      res.json(c);
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في إعادة تعيين التحذيرات" });
+    }
+  });
+
+  // Bulk reset all warnings
+  app.post("/api/penalties/reset-all-warnings", authMiddleware("admin"), async (_req, res) => {
+    try {
+      await db.update(contacts).set({ warnings: 0, updatedAt: new Date() }).where(gt(contacts.warnings, 0));
+      await storage.createAuditLog({ userId: (_req as any).user.userId, action: "reset_all_warnings", target: "all" });
+      emitDataChanged("contacts", "updated");
+      res.json({ message: "تم إعادة تعيين جميع التحذيرات" });
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في إعادة تعيين التحذيرات" });
+    }
+  });
+
+  // Bulk unblock all contacts
+  app.post("/api/penalties/unblock-all", authMiddleware("admin"), async (_req, res) => {
+    try {
+      const blockedContacts = await storage.getContacts({ isBlocked: true });
+      let count = 0;
+      for (const c of blockedContacts) {
+        await storage.unblockContact(c.id);
+        if (c.phone && c.platform === "whatsapp") {
+          try {
+            await whatsappService.unblockContact(c.phone);
+            whatsappService.cancelAutoUnblock(c.phone);
+          } catch (e) { /* silent */ }
+        }
+        count++;
+      }
+      await storage.createAuditLog({ userId: (_req as any).user.userId, action: "unblock_all", target: `${count} contacts` });
+      emitDataChanged("contacts", "updated");
+      res.json({ message: `تم فك حظر ${count} جهة اتصال`, count });
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في فك الحظر الجماعي" });
+    }
+  });
+
+  // Auto-clear expired warnings (called periodically or on demand)
+  app.post("/api/penalties/clear-expired-warnings", authMiddleware("admin"), async (_req, res) => {
+    try {
+      const spamConfig = await storage.getAntiSpamConfig();
+      const expiryDays = (spamConfig as any).warningExpiryDays ?? 7;
+      if (expiryDays <= 0) return res.json({ message: "تنظيف التحذيرات معطل", cleared: 0 });
+      const cutoffDate = new Date(Date.now() - expiryDays * 24 * 60 * 60 * 1000);
+      // Reset warnings for contacts whose last warning was before the cutoff
+      // We use updatedAt as a proxy for last warning time
+      const result = await db.update(contacts)
+        .set({ warnings: 0, updatedAt: new Date() })
+        .where(and(
+          gt(contacts.warnings, 0),
+          eq(contacts.isBlocked, false),
+          lt(contacts.updatedAt, cutoffDate)
+        ));
+      emitDataChanged("contacts", "updated");
+      res.json({ message: "تم تنظيف التحذيرات المنتهية", cleared: (result as any)[0]?.affectedRows || 0 });
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في تنظيف التحذيرات" });
+    }
   });
 
   // ======================
@@ -933,6 +1244,24 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // ======================
   app.get(api.violations.list.path, authMiddleware(), async (_req, res) => {
     res.json(await storage.getViolations());
+  });
+
+  app.delete("/api/violations/:id", authMiddleware("admin"), async (req, res) => {
+    await storage.deleteViolation(Number(req.params.id));
+    emitDataChanged("violations", "deleted");
+    res.json({ message: "تم حذف المخالفة" });
+  });
+
+  app.delete("/api/violations", authMiddleware("admin"), async (_req, res) => {
+    await storage.clearViolations();
+    emitDataChanged("violations", "cleared");
+    res.json({ message: "تم مسح جميع المخالفات" });
+  });
+
+  app.delete("/api/violations/phone/:phone", authMiddleware("admin"), async (req, res) => {
+    await storage.deleteViolationsByPhone(req.params.phone);
+    emitDataChanged("violations", "deleted");
+    res.json({ message: "تم حذف مخالفات هذا الرقم" });
   });
 
   // ======================
@@ -1892,6 +2221,51 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           // Continue — don't let contact error prevent message saving
         }
         
+        // ===== Check if contact is blocked (with auto-unblock on expiry) =====
+        if (contact?.isBlocked) {
+          if (contact.blockExpiresAt && new Date(contact.blockExpiresAt) < new Date()) {
+            // Block expired — auto-unblock (DB + real WhatsApp)
+            await storage.unblockContact(contact.id);
+            await whatsappService.unblockContact(senderPhone);
+            whatsappService.cancelAutoUnblock(senderPhone);
+            contact = await storage.getContactByPhone(senderPhone);
+            console.log(`[WhatsApp] 🔓 Auto-unblocked ${senderPhone} (block expired)`);
+          } else {
+            // Still blocked — silently drop message + re-apply block
+            const remaining = contact.blockExpiresAt
+              ? Math.ceil((new Date(contact.blockExpiresAt).getTime() - Date.now()) / 60000)
+              : null;
+            console.log(`[WhatsApp] 🚫 Blocked contact ${senderPhone} tried to send. Remaining: ${remaining ? remaining + ' min' : 'permanent'}`);
+            
+            // Save the blocked message in DB for records
+            await storage.createMessage({
+              messageId: msg.id,
+              webhookId: "whatsapp-live",
+              senderName: msg.senderName,
+              senderPhone,
+              senderPlatform: "whatsapp",
+              content: msg.body,
+              messageType: msg.mediaType || "text",
+              status: "blocked",
+              isGroup: msg.isGroup,
+              groupName: msg.groupName,
+              responseMethod: "contact_blocked",
+              conversationId: senderPhone,
+            });
+            
+            // Re-apply real WhatsApp block immediately (they bypassed somehow)
+            try {
+              await whatsappService.blockContact(senderPhone);
+              console.log(`[WhatsApp] 🔒 Re-applied real block on ${senderPhone}`);
+            } catch (e) {
+              console.error(`[WhatsApp] Failed to re-apply block on ${senderPhone}:`, e);
+            }
+            
+            // Return null — do NOT send any reply to already-blocked user
+            return null;
+          }
+        }
+        
         // Forward to Telegram if configured
         try {
           await telegramBot.forwardMessage({
@@ -1904,6 +2278,175 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           });
         } catch (telegramError) {
           // Silent - telegram may not be configured
+        }
+        
+        // ===== Check blocked words =====
+        if (msg.body && msg.body.trim()) {
+          try {
+            const blockedCheck = await checkBlockedWords(msg.body);
+            if (blockedCheck.blocked) {
+              // Get anti-spam config for dynamic thresholds
+              const spamConfig = await storage.getAntiSpamConfig();
+              const warningsThreshold = spamConfig.warningsBeforeBlock || 3;
+              const blockDurationSec = spamConfig.blockDuration || 3600;
+              
+              console.log(`[WhatsApp] 🚫 Blocked word detected: "${blockedCheck.word}" from ${senderPhone} (severity: ${blockedCheck.severity}, action: ${blockedCheck.action})`);
+              
+              // Increment warnings on contact and auto-block if needed
+              const blockDelay = ((spamConfig as any).blockDelaySeconds ?? 5) * 1000;
+              const shouldNotify = (spamConfig as any).sendBlockNotification !== false;
+              const customBlockMsg = (spamConfig as any).blockNotificationMessage || null;
+              const customWarningMsg = (spamConfig as any).warningMessage || null;
+              let wasBlocked = false;
+              if (contact) {
+                const newWarnings = (contact.warnings || 0) + 1;
+                await storage.updateContact(contact.id, { warnings: newWarnings } as any);
+                if (blockedCheck.severity === "high" || newWarnings >= warningsThreshold) {
+                  wasBlocked = true;
+                  await storage.blockContact(contact.id, `كلمة محظورة: ${blockedCheck.word}`, blockDurationSec);
+                  // Delayed real block: send notification first, wait configured delay, then block
+                  const blockPhone = senderPhone;
+                  const blockDur = blockDurationSec;
+                  const durationText = blockDur === 0 ? "دائم" : blockDur >= 86400 ? `${Math.floor(blockDur / 86400)} يوم` : blockDur >= 3600 ? `${Math.floor(blockDur / 3600)} ساعة` : `${Math.ceil(blockDur / 60)} دقيقة`;
+                  if (shouldNotify) {
+                    try {
+                      const notifMsg = customBlockMsg
+                        ? customBlockMsg.replace('{duration}', durationText).replace('{reason}', `كلمة محظورة (${blockedCheck.word})`)
+                        : `🚫 تم حظرك لمدة ${durationText} بسبب مخالفة السياسة.\nالسبب: كلمة محظورة (${blockedCheck.word})\n\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+                      await whatsappService.sendMessage({ to: blockPhone, message: notifMsg });
+                    } catch (e) { /* silent */ }
+                  }
+                  setTimeout(async () => {
+                    try {
+                      console.log(`[WhatsApp] ⏰ Delayed block timer fired for ${blockPhone}, applying real block now...`);
+                      const blockResult = await whatsappService.blockContact(blockPhone);
+                      console.log(`[WhatsApp] 🔒 Delayed block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${blockPhone} (warnings: ${newWarnings}/${warningsThreshold}, duration: ${blockDur}s)`);
+                      if (blockDur > 0) {
+                        whatsappService.scheduleAutoUnblock(blockPhone, blockDur, async (phone: string) => {
+                          const c = await storage.getContactByPhone(phone);
+                          if (c) await storage.unblockContact(c.id);
+                          emitDataChanged("contacts", "updated");
+                        });
+                      }
+                    } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+                  }, blockDelay);
+                  console.log(`[WhatsApp] ⏳ Block notification sent to ${blockPhone}, real block in ${blockDelay/1000}s`);
+                }
+              }
+              
+              // Log violation
+              await storage.createViolation({
+                contactPhone: senderPhone,
+                contactName: msg.senderName || null,
+                platform: "whatsapp",
+                messageContent: msg.body,
+                violationType: "blocked_word",
+                matchedWord: blockedCheck.word || null,
+                severity: blockedCheck.severity || "medium",
+                actionTaken: blockedCheck.action || "warn",
+              });
+              
+              // Save message as blocked
+              const blockedMsg = await storage.createMessage({
+                messageId: msg.id,
+                webhookId: "whatsapp-live",
+                senderName: msg.senderName,
+                senderPhone,
+                senderPlatform: "whatsapp",
+                content: msg.body,
+                messageType: msg.mediaType || "text",
+                status: "blocked",
+                isGroup: msg.isGroup,
+                groupName: msg.groupName,
+                responseMethod: "blocked_word",
+                conversationId: senderPhone,
+              });
+              
+              // Emit blocked message event
+              emitNewMessage({
+                id: blockedMsg?.id || msg.id,
+                messageId: msg.id,
+                senderName: msg.senderName,
+                senderPhone,
+                content: msg.body,
+                messageType: msg.mediaType || "text",
+                platform: "whatsapp",
+                isGroup: msg.isGroup,
+                groupName: msg.groupName,
+                status: "blocked",
+                responseMethod: "blocked_word",
+                createdAt: new Date().toISOString(),
+              });
+              
+              // Update stats
+              try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
+              
+              // Notify via Telegram
+              try {
+                await telegramBot.forwardMessage({
+                  messageId: msg.id,
+                  senderPhone,
+                  senderName: msg.senderName || "Unknown",
+                  messageContent: `🚫 [كلمة محظورة: ${blockedCheck.word}] (${blockedCheck.severity})\n\n${msg.body}`,
+                  isGroup: msg.isGroup,
+                  groupName: msg.groupName,
+                });
+              } catch (e) { /* silent */ }
+              
+              // Handle action type
+              if (blockedCheck.action === "warn") {
+                // If block was already applied (threshold reached), don't send warning too
+                if (wasBlocked) return null;
+                const warnCount = contact ? (contact.warnings || 0) + 1 : 1;
+                const maxWarns = warningsThreshold;
+                const warnMsg = customWarningMsg
+                  ? customWarningMsg.replace('{count}', String(warnCount)).replace('{max}', String(maxWarns)).replace('{word}', blockedCheck.word || '')
+                  : `⚠️ تحذير (${warnCount}/${maxWarns}): رسالتك تحتوي على محتوى غير مسموح به. عند تجاوز الحد سيتم حظرك تلقائياً.`;
+                return warnMsg;
+              }
+              
+              if (blockedCheck.action === "block") {
+                // Delayed block: send notification first, wait configured delay, then real block
+                if (contact) {
+                  const dur = blockDurationSec;
+                  await storage.blockContact(contact.id, `كلمة محظورة (حظر فوري): ${blockedCheck.word}`, dur);
+                  const blockPhone = senderPhone;
+                  const durationText = dur === 0 ? "دائم" : dur >= 86400 ? `${Math.floor(dur / 86400)} يوم` : dur >= 3600 ? `${Math.floor(dur / 3600)} ساعة` : `${Math.ceil(dur / 60)} دقيقة`;
+                  // Send block notification first (if enabled)
+                  if (shouldNotify) {
+                    try {
+                      const notifMsg = customBlockMsg
+                        ? customBlockMsg.replace('{duration}', durationText).replace('{reason}', `كلمة محظورة (${blockedCheck.word})`)
+                        : `🚫 تم حظرك لمدة ${durationText} بسبب مخالفة السياسة.\nالسبب: كلمة محظورة (${blockedCheck.word})\n\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+                      await whatsappService.sendMessage({ to: blockPhone, message: notifMsg });
+                    } catch (e) { /* silent */ }
+                  }
+                  // Delay then apply real WhatsApp block
+                  setTimeout(async () => {
+                    try {
+                      console.log(`[WhatsApp] ⏰ Delayed immediate-block timer fired for ${blockPhone}, applying real block...`);
+                      const blockResult = await whatsappService.blockContact(blockPhone);
+                      console.log(`[WhatsApp] 🔒 Delayed immediate-block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${blockPhone}`);
+                      if (dur > 0) {
+                        whatsappService.scheduleAutoUnblock(blockPhone, dur, async (phone: string) => {
+                          const c = await storage.getContactByPhone(phone);
+                          if (c) await storage.unblockContact(c.id);
+                          emitDataChanged("contacts", "updated");
+                        });
+                      }
+                    } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+                  }, blockDelay);
+                }
+                // Return null — notification already sent directly via sendMessage
+                return null;
+              }
+              
+              // For "delete" action
+              return null;
+            }
+          } catch (blockedError) {
+            console.error("[WhatsApp] Blocked words check error:", (blockedError as Error).message);
+          }
         }
         
         // ===== Check if bot should respond =====
@@ -1942,8 +2485,8 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           }
         }
         
-        // Check blocked
-        if (shouldRespond && botSettings.ignoreBlockedContacts && contact?.isBlocked) {
+        // Check blocked (already handled above — this is extra safety for ignoreBlockedContacts setting)
+        if (shouldRespond && contact?.isBlocked) {
           shouldRespond = false;
           skipReason = "blocked";
         }
@@ -1980,8 +2523,43 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         
         if (keywordResult.matched) {
           console.log(`[WhatsApp] ✓ Rule: ${keywordResult.rule?.name}`);
-          if (keywordResult.action === "ignore" || keywordResult.action === "block") {
-            responseMethod = keywordResult.action;
+          if (keywordResult.action === "ignore") {
+            responseMethod = "ignore";
+          } else if (keywordResult.action === "block") {
+            responseMethod = "block";
+            // Actually block the contact (DB + real WhatsApp) with configurable settings
+            if (contact) {
+              const spamCfg = await storage.getAntiSpamConfig();
+              const dur = spamCfg.blockDuration || 3600;
+              const kwBlockDelay = ((spamCfg as any).blockDelaySeconds ?? 5) * 1000;
+              const kwShouldNotify = (spamCfg as any).sendBlockNotification !== false;
+              const kwCustomBlockMsg = (spamCfg as any).blockNotificationMessage || null;
+              await storage.blockContact(contact.id, `قاعدة: ${keywordResult.rule?.name || 'auto'}`, dur);
+              const durationText = dur === 0 ? "دائم" : dur >= 86400 ? `${Math.floor(dur / 86400)} يوم` : dur >= 3600 ? `${Math.floor(dur / 3600)} ساعة` : `${Math.ceil(dur / 60)} دقيقة`;
+              if (kwShouldNotify) {
+                try {
+                  const notifMsg = kwCustomBlockMsg
+                    ? kwCustomBlockMsg.replace('{duration}', durationText).replace('{reason}', `قاعدة: ${keywordResult.rule?.name || 'auto'}`)
+                    : `🚫 تم حظرك لمدة ${durationText} بسبب مخالفة القواعد.\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+                  await whatsappService.sendMessage({ to: senderPhone, message: notifMsg });
+                } catch (e) { /* silent */ }
+              }
+              setTimeout(async () => {
+                try {
+                  console.log(`[WhatsApp] ⏰ Delayed keyword-rule block timer fired for ${senderPhone}, applying real block...`);
+                  const blockResult = await whatsappService.blockContact(senderPhone);
+                  console.log(`[WhatsApp] 🔒 Keyword-rule block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${senderPhone} (rule: ${keywordResult.rule?.name})`);
+                  if (dur > 0) {
+                    whatsappService.scheduleAutoUnblock(senderPhone, dur, async (phone: string) => {
+                      const c = await storage.getContactByPhone(phone);
+                      if (c) await storage.unblockContact(c.id);
+                      emitDataChanged("contacts", "updated");
+                    });
+                  }
+                } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+              }, kwBlockDelay);
+              response = null; // notification already sent directly
+            }
           } else if (keywordResult.action === "notify_admin") {
             // Send to Telegram admin + optionally reply
             try {
@@ -2057,6 +2635,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             senderPhone,
             senderPlatform: "whatsapp",
             content: msg.body,
+            messageType: msg.mediaType || "text",
             status: response ? "success" : "no_response",
             aiResponse: response || undefined,
             isGroup: msg.isGroup,
@@ -2064,6 +2643,14 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             responseMethod,
             matchedRuleId: keywordResult.rule?.id,
             conversationId: senderPhone,
+            metadata: msg.hasMedia ? {
+              hasMedia: true,
+              mediaType: msg.mediaType,
+              mediaUrl: msg.mediaUrl,
+              mediaPath: msg.mediaPath,
+              mediaFilename: msg.mediaFilename,
+              mediaMimetype: msg.mediaMimetype,
+            } : undefined,
           });
           
           // Emit real-time event to all connected clients
@@ -2073,6 +2660,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             senderName: msg.senderName,
             senderPhone,
             content: msg.body,
+            messageType: msg.mediaType || "text",
             platform: "whatsapp",
             isGroup: msg.isGroup,
             groupName: msg.groupName,
@@ -2080,6 +2668,14 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             status: response ? "success" : "no_response",
             responseMethod,
             createdAt: new Date().toISOString(),
+            metadata: msg.hasMedia ? {
+              hasMedia: true,
+              mediaType: msg.mediaType,
+              mediaUrl: msg.mediaUrl,
+              mediaPath: msg.mediaPath,
+              mediaFilename: msg.mediaFilename,
+              mediaMimetype: msg.mediaMimetype,
+            } : undefined,
           });
           
           // Also emit stats update
@@ -2120,6 +2716,31 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   } catch (error) {
     console.log("⚠️ Integration routes not loaded:", (error as Error).message);
   }
+
+  // ═══ Auto-clear expired warnings every 6 hours ═══
+  setInterval(async () => {
+    try {
+      const spamConfig = await storage.getAntiSpamConfig();
+      const expiryDays = (spamConfig as any).warningExpiryDays ?? 7;
+      if (expiryDays <= 0) return;
+      const cutoffDate = new Date(Date.now() - expiryDays * 24 * 60 * 60 * 1000);
+      const result = await db.update(contacts)
+        .set({ warnings: 0, updatedAt: new Date() })
+        .where(and(
+          gt(contacts.warnings, 0),
+          eq(contacts.isBlocked, false),
+          lt(contacts.updatedAt, cutoffDate)
+        ));
+      const cleared = (result as any)[0]?.affectedRows || 0;
+      if (cleared > 0) {
+        console.log(`[AutoClean] 🧹 Cleared expired warnings for ${cleared} contacts (expiry: ${expiryDays} days)`);
+        emitDataChanged("contacts", "updated");
+      }
+    } catch (e) {
+      console.error("[AutoClean] Warning cleanup error:", (e as Error).message);
+    }
+  }, 6 * 60 * 60 * 1000); // Every 6 hours
+  console.log("✅ Auto-clear expired warnings scheduled (every 6 hours)");
 
   return httpServer;
 }

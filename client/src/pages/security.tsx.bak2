@@ -1,0 +1,620 @@
+/**
+ * Security Page — Professional Enhancement
+ * الحماية والأمان — 6 ميزات احترافية
+ * 1. بطاقات إحصائيات متحركة
+ * 2. بحث وتصفية متقدمة
+ * 3. إعدادات Anti-Spam كاملة (7 حقول)
+ * 4. تصدير المخالفات CSV
+ * 5. تصميم احترافي شامل (RTL, Skeleton, AnimatePresence, حالة حفظ)
+ * 6. رسم بياني للمخالفات حسب الخطورة
+ */
+
+import { useState, useEffect, useMemo } from "react";
+import { Layout } from "@/components/layout";
+import {
+  useBlockedWords, useBlockedWordMutations,
+  useViolations, useAntiSpamConfig, useUpdateAntiSpamConfig,
+} from "@/hooks/use-api";
+import {
+  Plus, Trash2, Shield, AlertTriangle, X, Save, Search,
+  ShieldAlert, ShieldCheck, ShieldX, Ban, Eye, Zap, Timer,
+  Check, Download, Link, MessageSquare, Clock, FileText,
+  BarChart3, Hash, Copy
+} from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
+import { format } from "date-fns";
+import { useIsMobile } from "@/hooks/use-mobile";
+
+/* ─── Skeleton ─── */
+function Sk({ className = "" }: { className?: string }) {
+  return <div className={`animate-pulse bg-white/5 rounded-xl ${className}`} />;
+}
+
+/* ─── Toggle Switch ─── */
+function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button type="button" onClick={() => onChange(!checked)}
+      className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${checked ? "bg-primary" : "bg-gray-600"}`}>
+      <span className={`absolute top-[2px] w-5 h-5 rounded-full bg-white transition-transform ${checked ? "right-[2px]" : "left-[2px]"}`} />
+    </button>
+  );
+}
+
+/* ─── Mini Bar Chart (pure CSS/JSX) ─── */
+function SeverityChart({ high, medium, low }: { high: number; medium: number; low: number }) {
+  const total = high + medium + low || 1;
+  const pct = (v: number) => Math.max((v / total) * 100, v > 0 ? 4 : 0);
+  return (
+    <div className="bg-card/40 border border-white/10 rounded-2xl p-4">
+      <div className="flex items-center gap-2 mb-3">
+        <BarChart3 className="w-4 h-4 text-primary" />
+        <span className="text-sm font-semibold">توزيع المخالفات</span>
+      </div>
+      <div className="space-y-2.5">
+        {[
+          { label: "عالي", value: high, color: "bg-red-500", text: "text-red-400" },
+          { label: "متوسط", value: medium, color: "bg-orange-500", text: "text-orange-400" },
+          { label: "منخفض", value: low, color: "bg-yellow-500", text: "text-yellow-400" },
+        ].map(item => (
+          <div key={item.label} className="flex items-center gap-3">
+            <span className={`text-xs w-14 ${item.text} font-medium`}>{item.label}</span>
+            <div className="flex-1 bg-white/5 rounded-full h-5 overflow-hidden">
+              <motion.div
+                initial={{ width: 0 }}
+                animate={{ width: `${pct(item.value)}%` }}
+                transition={{ duration: 0.8, ease: "easeOut" }}
+                className={`h-full ${item.color}/70 rounded-full flex items-center justify-end px-2`}
+              >
+                {item.value > 0 && (
+                  <span className="text-[10px] font-bold text-white">{item.value}</span>
+                )}
+              </motion.div>
+            </div>
+            <span className="text-xs text-muted-foreground w-10 text-left">{Math.round(pct(item.value))}%</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ─── Config ─── */
+const severities = [
+  { value: "low", label: "منخفض", color: "text-yellow-400", bg: "bg-yellow-500/15", dot: "bg-yellow-400" },
+  { value: "medium", label: "متوسط", color: "text-orange-400", bg: "bg-orange-500/15", dot: "bg-orange-400" },
+  { value: "high", label: "عالي", color: "text-red-400", bg: "bg-red-500/15", dot: "bg-red-400" },
+];
+
+const wordActions = [
+  { value: "warn", label: "تحذير", icon: AlertTriangle, color: "text-yellow-400" },
+  { value: "block", label: "حظر تلقائي", icon: Ban, color: "text-red-400" },
+  { value: "delete", label: "حذف فقط", icon: Trash2, color: "text-orange-400" },
+];
+
+const tabConfig = [
+  { id: "words", label: "الكلمات المحظورة", icon: ShieldX },
+  { id: "violations", label: "سجل المخالفات", icon: AlertTriangle },
+  { id: "antispam", label: "منع السبام", icon: Zap },
+];
+
+/* ═══════════════════════════════════════════ */
+export default function SecurityPage() {
+  const isMobile = useIsMobile();
+  const { data: blockedWords = [], isLoading: loadingWords } = useBlockedWords();
+  const { data: violations = [], isLoading: loadingViolations } = useViolations();
+  const { data: antiSpam, isLoading: loadingSpam } = useAntiSpamConfig();
+  const updateAntiSpam = useUpdateAntiSpamConfig();
+  const { create, remove } = useBlockedWordMutations();
+
+  const [tab, setTab] = useState("words");
+  const [showModal, setShowModal] = useState(false);
+  const [form, setForm] = useState({ word: "", matchType: "contains", severity: "medium", action: "warn" });
+  const [spamForm, setSpamForm] = useState<any>(null);
+  const [search, setSearch] = useState("");
+  const [filterSeverity, setFilterSeverity] = useState("all");
+  const [filterMatch, setFilterMatch] = useState("all");
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
+
+  useEffect(() => { if (antiSpam && !spamForm) setSpamForm(antiSpam); }, [antiSpam]);
+
+  /* ─── Stats ─── */
+  const stats = useMemo(() => {
+    const vByS = { high: 0, medium: 0, low: 0 };
+    violations.forEach((v: any) => { if (vByS[v.severity as keyof typeof vByS] !== undefined) vByS[v.severity as keyof typeof vByS]++; });
+    return {
+      totalWords: blockedWords.length,
+      totalViolations: violations.length,
+      highSeverity: blockedWords.filter((w: any) => w.severity === "high").length,
+      totalHits: blockedWords.reduce((s: number, w: any) => s + (w.hitCount || 0), 0),
+      violationsByS: vByS,
+    };
+  }, [blockedWords, violations]);
+
+  /* ─── Filters ─── */
+  const filteredWords = useMemo(() => {
+    let list = blockedWords;
+    if (search) list = list.filter((w: any) => w.word.includes(search));
+    if (filterSeverity !== "all") list = list.filter((w: any) => w.severity === filterSeverity);
+    if (filterMatch !== "all") list = list.filter((w: any) => w.matchType === filterMatch);
+    return list;
+  }, [blockedWords, search, filterSeverity, filterMatch]);
+
+  const filteredViolations = useMemo(() => {
+    let list = violations;
+    if (search) list = list.filter((v: any) =>
+      (v.contactName || "").includes(search) || (v.contactPhone || "").includes(search) || (v.matchedWord || "").includes(search)
+    );
+    if (filterSeverity !== "all") list = list.filter((v: any) => v.severity === filterSeverity);
+    return list;
+  }, [violations, search, filterSeverity]);
+
+  /* ─── Handlers ─── */
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    await create.mutateAsync(form);
+    setShowModal(false);
+    setForm({ word: "", matchType: "contains", severity: "medium", action: "warn" });
+  }
+
+  async function saveAntiSpam() {
+    if (!spamForm) return;
+    setSaveStatus("saving");
+    await updateAntiSpam.mutateAsync(spamForm);
+    setSaveStatus("saved");
+    setTimeout(() => setSaveStatus("idle"), 2000);
+  }
+
+  function exportViolationsCSV() {
+    if (filteredViolations.length === 0) return;
+    const header = "التاريخ,الاسم,الرقم,المنصة,الكلمة,الخطورة,الإجراء,المحتوى\n";
+    const rows = filteredViolations.map((v: any) =>
+      `"${format(new Date(v.createdAt), "yyyy-MM-dd HH:mm")}","${v.contactName || ""}","${v.contactPhone || ""}","${v.platform || ""}","${v.matchedWord || ""}","${v.severity}","${v.actionTaken}","${(v.messageContent || "").replace(/"/g, '""').substring(0, 200)}"`
+    ).join("\n");
+    const blob = new Blob(["\uFEFF" + header + rows], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `violations_${format(new Date(), "yyyy-MM-dd")}.csv`;
+    a.click(); URL.revokeObjectURL(url);
+  }
+
+  return (
+    <Layout>
+      <div className="space-y-5 w-full" dir="rtl">
+
+        {/* ════ Header ════ */}
+        <header>
+          <h1 className="text-xl sm:text-2xl font-bold flex items-center gap-2">
+            <Shield className="w-6 h-6 text-primary" />
+            الحماية والأمان
+          </h1>
+          <p className="text-sm text-muted-foreground mt-0.5">إدارة الكلمات المحظورة ومنع السبام وسجل المخالفات</p>
+        </header>
+
+        {/* ════ Stats Cards ════ */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            { label: "كلمات محظورة", value: stats.totalWords, icon: ShieldX, color: "text-red-400", bg: "bg-red-500/10" },
+            { label: "إجمالي المخالفات", value: stats.totalViolations, icon: AlertTriangle, color: "text-orange-400", bg: "bg-orange-500/10" },
+            { label: "خطورة عالية", value: stats.highSeverity, icon: ShieldAlert, color: "text-pink-400", bg: "bg-pink-500/10" },
+            { label: "إجمالي المطابقات", value: stats.totalHits, icon: Eye, color: "text-blue-400", bg: "bg-blue-500/10" },
+          ].map((s, i) => (
+            <motion.div
+              key={s.label}
+              initial={{ opacity: 0, y: 15 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: i * 0.06 }}
+              className="bg-card/40 border border-white/10 rounded-2xl p-4"
+            >
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs text-muted-foreground">{s.label}</span>
+                <div className={`w-8 h-8 rounded-lg ${s.bg} flex items-center justify-center`}>
+                  <s.icon className={`w-4 h-4 ${s.color}`} />
+                </div>
+              </div>
+              <p className="text-2xl font-bold">{s.value.toLocaleString()}</p>
+            </motion.div>
+          ))}
+        </div>
+
+        {/* ════ Severity Chart ════ */}
+        {stats.totalViolations > 0 && (
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.25 }}>
+            <SeverityChart high={stats.violationsByS.high} medium={stats.violationsByS.medium} low={stats.violationsByS.low} />
+          </motion.div>
+        )}
+
+        {/* ════ Tabs ════ */}
+        <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-hide">
+          {tabConfig.map(t => (
+            <button
+              key={t.id}
+              onClick={() => { setTab(t.id); setSearch(""); setFilterSeverity("all"); setFilterMatch("all"); }}
+              className={`px-3 sm:px-4 py-2.5 rounded-xl flex items-center gap-2 text-sm font-medium whitespace-nowrap transition-all ${
+                tab === t.id
+                  ? "bg-primary text-primary-foreground shadow-lg shadow-primary/20"
+                  : "bg-card/40 border border-white/10 hover:border-white/20 text-muted-foreground hover:text-white"
+              }`}
+            >
+              <t.icon className="w-4 h-4" /> {t.label}
+              {t.id === "words" && <span className="bg-white/20 text-xs px-1.5 py-0.5 rounded-md">{blockedWords.length}</span>}
+              {t.id === "violations" && <span className="bg-white/20 text-xs px-1.5 py-0.5 rounded-md">{violations.length}</span>}
+            </button>
+          ))}
+        </div>
+
+        {/* ═══════════ WORDS TAB ═══════════ */}
+        <AnimatePresence mode="wait">
+          {tab === "words" && (
+            <motion.div key="words" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} className="space-y-3">
+              {/* Toolbar */}
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                  <input value={search} onChange={e => setSearch(e.target.value)} placeholder="بحث في الكلمات المحظورة..."
+                    className="w-full bg-card/40 border border-white/10 rounded-xl pr-10 pl-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none" />
+                </div>
+                <div className="flex gap-2 flex-wrap">
+                  <select value={filterSeverity} onChange={e => setFilterSeverity(e.target.value)}
+                    className="bg-card/40 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none">
+                    <option value="all">كل المستويات</option>
+                    {severities.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+                  </select>
+                  <select value={filterMatch} onChange={e => setFilterMatch(e.target.value)}
+                    className="bg-card/40 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none">
+                    <option value="all">كل المطابقات</option>
+                    <option value="contains">يحتوي</option>
+                    <option value="exact">تام</option>
+                    <option value="regex">Regex</option>
+                  </select>
+                  <button onClick={() => { setForm({ word: "", matchType: "contains", severity: "medium", action: "warn" }); setShowModal(true); }}
+                    className="bg-primary text-primary-foreground px-4 py-2.5 rounded-xl flex items-center gap-2 text-sm font-medium hover:bg-primary/90 whitespace-nowrap">
+                    <Plus className="w-4 h-4" /> إضافة
+                  </button>
+                </div>
+              </div>
+
+              {/* Word List */}
+              {loadingWords ? (
+                <div className="space-y-2">{[1,2,3,4].map(i => <Sk key={i} className="h-16 w-full" />)}</div>
+              ) : filteredWords.length === 0 ? (
+                <div className="text-center py-14 text-muted-foreground">
+                  <ShieldCheck className="w-14 h-14 mx-auto mb-3 opacity-20" />
+                  <p className="font-medium">{search || filterSeverity !== "all" || filterMatch !== "all" ? "لا توجد نتائج مطابقة" : "لا توجد كلمات محظورة"}</p>
+                  <p className="text-xs mt-1 opacity-60">أضف كلمات محظورة لحماية المحادثات تلقائياً</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredWords.map((w: any, idx: number) => {
+                    const sev = severities.find(s => s.value === w.severity);
+                    const act = wordActions.find(a => a.value === w.action);
+                    return (
+                      <motion.div
+                        key={w.id}
+                        initial={{ opacity: 0, x: 15 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        transition={{ delay: idx * 0.025 }}
+                        className="bg-card/40 border border-white/10 rounded-xl p-3 sm:p-4 flex items-center justify-between hover:border-white/20 transition-colors group"
+                      >
+                        <div className="flex items-center gap-3 flex-1 min-w-0">
+                          <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${sev?.dot}`} />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-mono text-sm font-medium">{w.word}</span>
+                              <span className={`text-[10px] px-1.5 py-0.5 rounded-md ${sev?.bg} ${sev?.color}`}>{sev?.label}</span>
+                              <span className="text-[10px] bg-white/5 px-1.5 py-0.5 rounded-md text-muted-foreground">
+                                {w.matchType === "contains" ? "يحتوي" : w.matchType === "exact" ? "تام" : "Regex"}
+                              </span>
+                              {!w.isActive && <span className="text-[10px] bg-red-500/15 text-red-400 px-1.5 py-0.5 rounded-md">معطل</span>}
+                            </div>
+                            <div className="flex items-center gap-3 mt-1 text-xs text-muted-foreground">
+                              <span className="flex items-center gap-1">
+                                {act && <act.icon className={`w-3 h-3 ${act.color}`} />} {act?.label}
+                              </span>
+                              <span className="flex items-center gap-1">
+                                <Hash className="w-3 h-3" /> {w.hitCount || 0} مطابقة
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <button onClick={() => remove.mutate(w.id)}
+                          className="p-2 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors opacity-40 group-hover:opacity-100">
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+              )}
+            </motion.div>
+          )}
+
+          {/* ═══════════ VIOLATIONS TAB ═══════════ */}
+          {tab === "violations" && (
+            <motion.div key="violations" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} className="space-y-3">
+              {/* Toolbar */}
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                  <input value={search} onChange={e => setSearch(e.target.value)} placeholder="بحث بالاسم أو الرقم أو الكلمة..."
+                    className="w-full bg-card/40 border border-white/10 rounded-xl pr-10 pl-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none" />
+                </div>
+                <div className="flex gap-2">
+                  <select value={filterSeverity} onChange={e => setFilterSeverity(e.target.value)}
+                    className="bg-card/40 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none">
+                    <option value="all">كل المستويات</option>
+                    {severities.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+                  </select>
+                  <button onClick={exportViolationsCSV} disabled={filteredViolations.length === 0}
+                    className="bg-green-500/10 border border-green-500/20 text-green-400 px-3 py-2.5 rounded-xl flex items-center gap-1.5 text-sm hover:bg-green-500/20 transition-colors disabled:opacity-40 whitespace-nowrap">
+                    <Download className="w-4 h-4" /> تصدير CSV
+                  </button>
+                </div>
+              </div>
+
+              {loadingViolations ? (
+                <div className="space-y-2">{[1,2,3].map(i => <Sk key={i} className="h-20 w-full" />)}</div>
+              ) : filteredViolations.length === 0 ? (
+                <div className="text-center py-14 text-muted-foreground">
+                  <ShieldCheck className="w-14 h-14 mx-auto mb-3 opacity-20" />
+                  <p className="font-medium">لا توجد مخالفات</p>
+                  <p className="text-xs mt-1 opacity-60">سيتم تسجيل المخالفات هنا تلقائياً عند اكتشاف كلمات محظورة</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredViolations.map((v: any, idx: number) => {
+                    const sev = severities.find(s => s.value === v.severity);
+                    return (
+                      <motion.div
+                        key={v.id}
+                        initial={{ opacity: 0, x: 15 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        transition={{ delay: idx * 0.02 }}
+                        className="bg-card/40 border border-white/10 rounded-xl p-3 sm:p-4 hover:border-white/20 transition-colors"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0 flex-1">
+                            <div className={`w-9 h-9 rounded-xl ${sev?.bg} flex items-center justify-center shrink-0 mt-0.5`}>
+                              <AlertTriangle className={`w-4 h-4 ${sev?.color}`} />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-medium text-sm">{v.contactName || v.contactPhone || "مجهول"}</span>
+                                <span className={`text-[10px] px-1.5 py-0.5 rounded-md ${sev?.bg} ${sev?.color}`}>{sev?.label}</span>
+                                <span className="text-[10px] bg-white/5 px-1.5 py-0.5 rounded-md text-muted-foreground">{v.platform}</span>
+                              </div>
+                              <p className="text-sm text-muted-foreground mt-1 truncate max-w-lg">{v.messageContent}</p>
+                              <div className="flex items-center gap-3 mt-1.5 text-xs text-muted-foreground flex-wrap">
+                                <span className="flex items-center gap-1">
+                                  <ShieldX className="w-3 h-3 text-red-400" />
+                                  الكلمة: <span className="text-red-400 font-medium">{v.matchedWord}</span>
+                                </span>
+                                <span className="flex items-center gap-1">
+                                  <Ban className="w-3 h-3 text-primary" />
+                                  الإجراء: <span className="text-primary">{v.actionTaken === "warn" ? "تحذير" : v.actionTaken === "block" ? "حظر" : v.actionTaken === "delete" ? "حذف" : v.actionTaken}</span>
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <span className="text-[11px] text-muted-foreground whitespace-nowrap mt-1 flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            {format(new Date(v.createdAt), "d/M HH:mm")}
+                          </span>
+                        </div>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+              )}
+            </motion.div>
+          )}
+
+          {/* ═══════════ ANTI-SPAM TAB ═══════════ */}
+          {tab === "antispam" && (
+            <motion.div key="antispam" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }}>
+              {loadingSpam || !spamForm ? (
+                <div className="space-y-3">
+                  <Sk className="h-16 w-full" />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3"><Sk className="h-28" /><Sk className="h-28" /><Sk className="h-28" /><Sk className="h-28" /></div>
+                </div>
+              ) : (
+                <div className="bg-card/40 border border-white/10 rounded-2xl overflow-hidden">
+                  {/* Header */}
+                  <div className="p-4 sm:p-6 border-b border-white/10 flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 bg-yellow-500/10 rounded-xl flex items-center justify-center">
+                        <Zap className="w-5 h-5 text-yellow-400" />
+                      </div>
+                      <div>
+                        <h3 className="font-semibold">إعدادات منع السبام</h3>
+                        <p className="text-xs text-muted-foreground">حماية شاملة ضد الإغراق والرسائل المتكررة</p>
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2">
+                      <Toggle checked={spamForm.isActive} onChange={v => setSpamForm({ ...spamForm, isActive: v })} />
+                      <span className={`text-xs font-medium ${spamForm.isActive ? "text-green-400" : "text-red-400"}`}>
+                        {spamForm.isActive ? "مفعّل" : "متوقف"}
+                      </span>
+                    </label>
+                  </div>
+
+                  {/* Rate Limiting */}
+                  <div className="p-4 sm:p-6 space-y-4">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-muted-foreground">
+                      <Timer className="w-4 h-4" /> حدود الإرسال
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {[
+                        { key: "maxMessagesPerMinute", label: "الحد الأقصى / دقيقة", desc: "عدد الرسائل المسموحة كل دقيقة", icon: Timer, color: "text-blue-400", bg: "bg-blue-500/10" },
+                        { key: "maxMessagesPerHour", label: "الحد الأقصى / ساعة", desc: "عدد الرسائل المسموحة كل ساعة", icon: Clock, color: "text-green-400", bg: "bg-green-500/10" },
+                        { key: "warningsBeforeBlock", label: "تحذيرات قبل الحظر", desc: "عدد التحذيرات قبل الحظر التلقائي", icon: AlertTriangle, color: "text-orange-400", bg: "bg-orange-500/10" },
+                        { key: "blockDuration", label: "مدة الحظر (ثانية)", desc: "المدة الزمنية لحظر المرسل", icon: Ban, color: "text-red-400", bg: "bg-red-500/10" },
+                      ].map(item => (
+                        <div key={item.key} className="bg-black/20 border border-white/5 rounded-xl p-4">
+                          <div className="flex items-center gap-2 mb-1.5">
+                            <div className={`w-7 h-7 rounded-lg ${item.bg} flex items-center justify-center`}>
+                              <item.icon className={`w-3.5 h-3.5 ${item.color}`} />
+                            </div>
+                            <span className="text-sm font-medium">{item.label}</span>
+                          </div>
+                          <p className="text-xs text-muted-foreground mb-2">{item.desc}</p>
+                          <input type="number" value={spamForm[item.key]}
+                            onChange={e => setSpamForm({ ...spamForm, [item.key]: Number(e.target.value) })}
+                            className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none" />
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Advanced Settings */}
+                    <div className="flex items-center gap-2 text-sm font-semibold text-muted-foreground mt-2">
+                      <Shield className="w-4 h-4" /> إعدادات متقدمة
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="bg-black/20 border border-white/5 rounded-xl p-4">
+                        <div className="flex items-center gap-2 mb-1.5">
+                          <div className="w-7 h-7 rounded-lg bg-purple-500/10 flex items-center justify-center">
+                            <Copy className="w-3.5 h-3.5 text-purple-400" />
+                          </div>
+                          <span className="text-sm font-medium">نافذة الرسائل المكررة</span>
+                        </div>
+                        <p className="text-xs text-muted-foreground mb-2">المدة (بالثواني) لاكتشاف الرسائل المكررة</p>
+                        <div className="flex items-center gap-3">
+                          <input type="range" min="10" max="300" step="5" value={spamForm.duplicateMessageWindow ?? 60}
+                            onChange={e => setSpamForm({ ...spamForm, duplicateMessageWindow: Number(e.target.value) })}
+                            className="flex-1 accent-primary" />
+                          <span className="text-sm font-mono bg-black/30 border border-white/10 px-2.5 py-1 rounded-lg min-w-[50px] text-center">
+                            {spamForm.duplicateMessageWindow ?? 60}s
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="bg-black/20 border border-white/5 rounded-xl p-4">
+                        <div className="flex items-center gap-2 mb-1.5">
+                          <div className="w-7 h-7 rounded-lg bg-cyan-500/10 flex items-center justify-center">
+                            <FileText className="w-3.5 h-3.5 text-cyan-400" />
+                          </div>
+                          <span className="text-sm font-medium">الحد الأقصى لطول الرسالة</span>
+                        </div>
+                        <p className="text-xs text-muted-foreground mb-2">الرسائل الأطول سيتم رفضها تلقائياً</p>
+                        <div className="flex items-center gap-3">
+                          <input type="range" min="100" max="10000" step="100" value={spamForm.maxMessageLength ?? 5000}
+                            onChange={e => setSpamForm({ ...spamForm, maxMessageLength: Number(e.target.value) })}
+                            className="flex-1 accent-primary" />
+                          <span className="text-sm font-mono bg-black/30 border border-white/10 px-2.5 py-1 rounded-lg min-w-[60px] text-center">
+                            {spamForm.maxMessageLength ?? 5000}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Block links toggle */}
+                    <div className="bg-black/20 border border-white/5 rounded-xl p-4 flex items-center justify-between">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-lg bg-pink-500/10 flex items-center justify-center">
+                          <Link className="w-4 h-4 text-pink-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-medium">حظر الروابط من المجهولين</p>
+                          <p className="text-xs text-muted-foreground">رفض الرسائل التي تحتوي روابط من أرقام غير معروفة</p>
+                        </div>
+                      </div>
+                      <Toggle
+                        checked={spamForm.blockLinksFromUnknown ?? false}
+                        onChange={v => setSpamForm({ ...spamForm, blockLinksFromUnknown: v })}
+                      />
+                    </div>
+
+                    {/* Save Button */}
+                    <button onClick={saveAntiSpam} disabled={updateAntiSpam.isPending}
+                      className={`px-6 py-2.5 rounded-xl flex items-center gap-2 text-sm font-medium transition-all ${
+                        saveStatus === "saved" ? "bg-green-600 text-white" : "bg-primary text-primary-foreground hover:bg-primary/90"
+                      }`}>
+                      {saveStatus === "saving" ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : saveStatus === "saved" ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
+                      {saveStatus === "saving" ? "جاري الحفظ..." : saveStatus === "saved" ? "تم الحفظ!" : "حفظ الإعدادات"}
+                    </button>
+
+                    <p className="text-xs text-muted-foreground bg-black/20 rounded-lg p-3">
+                      💡 عند تجاوز الحد المسموح، يتم إرسال تحذير للمرسل أولاً. بعد استنفاد التحذيرات يتم الحظر التلقائي لمدة {spamForm.blockDuration ?? 3600} ثانية.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* ═══════════ ADD WORD MODAL ═══════════ */}
+        <AnimatePresence>
+          {showModal && (
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+              onClick={() => setShowModal(false)}>
+              <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }}
+                onClick={e => e.stopPropagation()}
+                className="bg-card border border-white/10 rounded-2xl w-full max-w-md shadow-2xl">
+                <div className="p-4 border-b border-white/10 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 bg-red-500/15 rounded-lg flex items-center justify-center">
+                      <ShieldX className="w-4 h-4 text-red-400" />
+                    </div>
+                    <h3 className="font-semibold">إضافة كلمة محظورة</h3>
+                  </div>
+                  <button onClick={() => setShowModal(false)} className="p-1.5 rounded-lg hover:bg-white/10">
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+                <form onSubmit={handleSubmit} className="p-4 space-y-4" dir="rtl">
+                  <div>
+                    <label className="text-sm font-medium mb-1.5 block">الكلمة أو العبارة</label>
+                    <input value={form.word} onChange={e => setForm({ ...form, word: e.target.value })} required
+                      placeholder="أدخل الكلمة المحظورة..."
+                      className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none" />
+                  </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-sm font-medium mb-1.5 block">المطابقة</label>
+                      <select value={form.matchType} onChange={e => setForm({ ...form, matchType: e.target.value })}
+                        className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none">
+                        <option value="contains">يحتوي</option>
+                        <option value="exact">تام</option>
+                        <option value="regex">Regex</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium mb-1.5 block">الخطورة</label>
+                      <select value={form.severity} onChange={e => setForm({ ...form, severity: e.target.value })}
+                        className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none">
+                        {severities.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium mb-1.5 block">الإجراء</label>
+                      <select value={form.action} onChange={e => setForm({ ...form, action: e.target.value })}
+                        className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none">
+                        {wordActions.map(a => <option key={a.value} value={a.value}>{a.label}</option>)}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Preview */}
+                  <div className="bg-black/20 border border-white/5 rounded-xl p-3 text-xs text-muted-foreground">
+                    <p className="mb-1 font-medium text-foreground">معاينة:</p>
+                    <p>الكلمة "<span className="text-red-400 font-medium">{form.word || "..."}</span>"
+                      {" "}ستتم مطابقتها بنمط <span className="text-primary">{form.matchType === "contains" ? "يحتوي" : form.matchType === "exact" ? "تام" : "Regex"}</span>
+                      {" "}وعند الاكتشاف سيتم <span className="text-yellow-400">{wordActions.find(a => a.value === form.action)?.label}</span>
+                    </p>
+                  </div>
+
+                  <button type="submit" disabled={create.isPending}
+                    className="w-full bg-primary text-primary-foreground py-2.5 rounded-xl hover:bg-primary/90 text-sm font-medium flex items-center justify-center gap-2">
+                    {create.isPending ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <><Plus className="w-4 h-4" /> إضافة كلمة محظورة</>}
+                  </button>
+                </form>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+      </div>
+    </Layout>
+  );
+}

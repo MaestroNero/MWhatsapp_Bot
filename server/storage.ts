@@ -241,6 +241,57 @@ export class DatabaseStorage {
     }));
   }
 
+  // Previous period date condition for comparisons
+  private getPreviousDateCondition(period: string) {
+    switch (period) {
+      case "today": return {
+        from: sql`${messages.createdAt} >= DATE_SUB(CURDATE(), INTERVAL 1 DAY) AND ${messages.createdAt} < CURDATE()`,
+      };
+      case "7d": return {
+        from: sql`${messages.createdAt} >= DATE_SUB(CURDATE(), INTERVAL 14 DAY) AND ${messages.createdAt} < DATE_SUB(CURDATE(), INTERVAL 7 DAY)`,
+      };
+      case "30d": return {
+        from: sql`${messages.createdAt} >= DATE_SUB(CURDATE(), INTERVAL 60 DAY) AND ${messages.createdAt} < DATE_SUB(CURDATE(), INTERVAL 30 DAY)`,
+      };
+      default: return { from: sql`1=0` };
+    }
+  }
+
+  async getAnalyticsPreviousPeriod(period: string = "7d") {
+    const { from: dateCondition } = this.getPreviousDateCondition(period);
+
+    const [stats] = await db.select({
+      total: count(),
+      inbound: sql<number>`SUM(CASE WHEN ${messages.direction} = 'inbound' THEN 1 ELSE 0 END)`,
+      outbound: sql<number>`SUM(CASE WHEN ${messages.direction} = 'outbound' THEN 1 ELSE 0 END)`,
+      aiResponded: sql<number>`SUM(CASE WHEN ${messages.aiResponse} IS NOT NULL AND ${messages.aiResponse} != '' THEN 1 ELSE 0 END)`,
+    }).from(messages).where(dateCondition);
+
+    return {
+      total: stats?.total || 0,
+      inbound: Number(stats?.inbound) || 0,
+      outbound: Number(stats?.outbound) || 0,
+      aiResponded: Number(stats?.aiResponded) || 0,
+    };
+  }
+
+  async getAnalyticsMediaStats(period: string = "7d") {
+    const dateCondition = this.getDateCondition(period);
+
+    const rows = await db.select({
+      type: messages.messageType,
+      count: count(),
+    }).from(messages)
+      .where(dateCondition)
+      .groupBy(messages.messageType)
+      .orderBy(desc(count()));
+
+    return rows.map((r: any) => ({
+      type: r.type || "text",
+      count: Number(r.count),
+    }));
+  }
+
   async getAnalyticsTopContacts(period: string = "7d", limit: number = 10) {
     const dateCondition = this.getDateCondition(period);
     const rows = await db.select({
@@ -518,7 +569,7 @@ export class DatabaseStorage {
   }
 
   // --- VIOLATIONS ---
-  async getViolations(limit = 100) {
+  async getViolations(limit = 500) {
     return db.select().from(violations).orderBy(desc(violations.createdAt)).limit(limit);
   }
 
@@ -527,6 +578,18 @@ export class DatabaseStorage {
     const insertId = (result as any)[0]?.insertId;
     const [v] = await db.select().from(violations).where(eq(violations.id, insertId));
     return v;
+  }
+
+  async deleteViolation(id: number) {
+    await db.delete(violations).where(eq(violations.id, id));
+  }
+
+  async clearViolations() {
+    await db.delete(violations);
+  }
+
+  async deleteViolationsByPhone(phone: string) {
+    await db.delete(violations).where(eq(violations.contactPhone, phone));
   }
 
   // --- AUDIT LOG ---
