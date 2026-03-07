@@ -17,7 +17,7 @@ import {
   MoreVertical, CheckSquare, Square, Zap, CornerUpRight, Phone, Mail, Hash,
   MessageSquare, FileDown, BellOff, Pencil, Bookmark, BookmarkCheck, Archive,
   Ban, Smile, Heart, ThumbsUp, ThumbsDown, Flame, PartyPopper, RotateCcw,
-  ChevronUp, Sparkles, Shield, Type
+  ChevronUp, Sparkles, Shield, Type, Upload
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -63,11 +63,11 @@ class ConversationLogger {
       details: details ? JSON.stringify(this.sanitize(details)) : undefined,
     };
     this.logs.push(entry);
-    if (this.logs.length > this.maxLogs) this.logs.shift();
-    if (process.env.NODE_ENV === "development") {
-      const style = level === "ERROR" ? "color: red" : level === "WARN" ? "color: orange" : level === "SECURITY" ? "color: magenta" : "color: #888";
-      console.log(`%c[${entry.timestamp}] [${level}] ${action}`, style, details ? this.sanitize(details) : "");
+    if (this.logs.length > this.maxLogs) {
+      this.logs.shift();
     }
+    const style = level === "ERROR" ? "color: red" : level === "WARN" ? "color: orange" : level === "SECURITY" ? "color: magenta" : "color: #888";
+    console.log(`%c[${entry.timestamp}] [${level}] ${action}`, style, details ? this.sanitize(details) : "");
   }
 
   getLogs() { return [...this.logs]; }
@@ -275,9 +275,10 @@ function MediaPreview({ metadata, messageType, onImageClick }: { metadata: any; 
   // Image
   if (type === "image" || type === "sticker") {
     return (
-      <div className="mb-2 rounded-lg overflow-hidden cursor-pointer" onClick={() => onImageClick?.(mediaUrl)}>
+      <div className="mb-2 rounded-lg overflow-hidden cursor-pointer group" onClick={() => onImageClick?.(mediaUrl)}>
         <img src={mediaUrl} alt={filename} loading="lazy"
-          className="max-w-full max-h-[300px] object-contain rounded-lg hover:opacity-90 transition-opacity" />
+          className="max-w-full max-h-[300px] object-contain rounded-lg hover:opacity-90 transition-opacity group-hover:ring-2 group-hover:ring-primary" />
+        <div className="text-xs text-muted-foreground mt-1 text-center">اضغط لتكبير الصورة</div>
       </div>
     );
   }
@@ -285,10 +286,11 @@ function MediaPreview({ metadata, messageType, onImageClick }: { metadata: any; 
   // Video
   if (type === "video") {
     return (
-      <div className="mb-2 rounded-lg overflow-hidden">
-        <video src={mediaUrl} controls className="max-w-full max-h-[300px] rounded-lg" preload={autoDownload ? "metadata" : "none"}>
+      <div className="mb-2 rounded-lg overflow-hidden group">
+        <video src={mediaUrl} controls className="max-w-full max-h-[300px] rounded-lg group-hover:ring-2 group-hover:ring-primary" preload={autoDownload ? "metadata" : "none"}>
           المتصفح لا يدعم تشغيل الفيديو
         </video>
+        <div className="text-xs text-muted-foreground mt-1 text-center">اضغط لتشغيل الفيديو</div>
       </div>
     );
   }
@@ -296,8 +298,9 @@ function MediaPreview({ metadata, messageType, onImageClick }: { metadata: any; 
   // Audio / Voice note (ptt)
   if (type === "audio" || type === "ptt") {
     return (
-      <div className="mb-2">
-        <audio src={mediaUrl} controls className="w-full max-w-[280px]" preload={autoDownload ? "metadata" : "none"} />
+      <div className="mb-2 group">
+        <audio src={mediaUrl} controls className="w-full max-w-[280px] group-hover:ring-2 group-hover:ring-primary" preload={autoDownload ? "metadata" : "none"} />
+        <div className="text-xs text-muted-foreground mt-1 text-center">اضغط لتشغيل الصوت</div>
       </div>
     );
   }
@@ -880,6 +883,10 @@ export default function ConversationsPage() {
   const [mutedPhones, setMutedPhones] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem("muted-conversations") || "[]")); } catch { return new Set(); }
   });
+  // Archived conversations
+  const [archivedPhones, setArchivedPhones] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem("archived-conversations") || "[]")); } catch { return new Set(); }
+  });
   const [attachedFile, setAttachedFile] = useState<File | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -935,6 +942,42 @@ export default function ConversationsPage() {
     try { return JSON.parse(localStorage.getItem("contact-notes") || "{}"); } catch { return {}; }
   });
 
+  // Helper: convert File to base64 for media upload
+  const fileToBase64 = useCallback(
+    (file: File): Promise<string> => {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = reader.result as string;
+          const base64 = result.split(",")[1];
+          resolve(base64);
+        };
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      });
+    },
+    []
+  );
+
+  // Toggle message bookmark (persists to localStorage)
+  const toggleBookmark = useCallback((msgId: number) => {
+    setBookmarkedMessages(prev => {
+      const next = new Set(prev);
+      if (next.has(msgId)) next.delete(msgId); else next.add(msgId);
+      localStorage.setItem("bookmarked-msgs", JSON.stringify(Array.from(next)));
+      return next;
+    });
+  }, []);
+
+  // Save per-contact note (persists to localStorage)
+  const saveContactNote = useCallback((phone: string, note: string) => {
+    setContactNotes(prev => {
+      const updated = { ...prev, [phone]: note };
+      localStorage.setItem("contact-notes", JSON.stringify(updated));
+      return updated;
+    });
+  }, []);
+
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -970,6 +1013,15 @@ export default function ConversationsPage() {
       return [];
     }
   });
+  // Contacts caching
+  const [cachedContacts, setCachedContacts] = useState<any[]>(() => {
+    try {
+      const cached = localStorage.getItem("contacts-cache");
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
   const [isLoading, setIsLoading] = useState(rawMessages.length === 0);
   const [isError, setIsError] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -979,6 +1031,7 @@ export default function ConversationsPage() {
   const messagesQuery = useMessages({ limit: messageLimit });
   const [usingCache, setUsingCache] = useState(false);
 
+  // Background sync: auto-refresh every 60s
   useEffect(() => {
     if (messagesQuery.isLoading) {
       setIsLoading(true);
@@ -996,21 +1049,48 @@ export default function ConversationsPage() {
       setIsError(true);
       setFetchError(messagesQuery.error ? String(messagesQuery.error) : null);
     } else if (messagesQuery.data) {
-      setRawMessages(messagesQuery.data || []);
+      // Merge new messages with cache
+      let merged = [...messagesQuery.data];
+      try {
+        const cached = localStorage.getItem("chat-messages-cache");
+        if (cached) {
+          const cachedArr = JSON.parse(cached);
+          for (const msg of cachedArr) {
+            if (!merged.find((m: any) => m.id === msg.id)) merged.push(msg);
+          }
+        }
+      } catch {}
+      setRawMessages(merged);
       setIsLoading(false);
       setIsError(false);
       setFetchError(null);
       setUsingCache(false);
       try {
-        localStorage.setItem("chat-messages-cache", JSON.stringify(messagesQuery.data || []));
+        localStorage.setItem("chat-messages-cache", JSON.stringify(merged));
       } catch {}
     }
+    // Background sync every 60s
+    const interval = setInterval(() => {
+      if (!messagesQuery.isLoading && !messagesQuery.isError) {
+        // Trigger refetch
+        setRefetchFlag(f => f + 1);
+      }
+    }, 60000);
+    return () => clearInterval(interval);
   }, [messageLimit, refetchFlag, messagesQuery.data, messagesQuery.isLoading, messagesQuery.isError, messagesQuery.error]);
 
   // Manual refetch
   const refetch = () => setRefetchFlag(f => f + 1);
 
   const { data: contacts = [] } = useContacts();
+  useEffect(() => {
+    if (contacts.length > 0) {
+      setCachedContacts(contacts);
+      try {
+        localStorage.setItem("contacts-cache", JSON.stringify(contacts));
+      } catch {}
+    }
+  }, [contacts]);
   const { isConnected: wsConnected } = useWebSocket();
   const { messages: realtimeMessages } = useRealtimeMessages(selectedPhone || undefined);
   const prevMsgCountRef = useRef(0);
@@ -1130,7 +1210,7 @@ export default function ConversationsPage() {
 
   // Filtered Conversations
   const filteredConversations = useMemo(() => {
-    let result = conversations;
+    let result = conversations.filter(c => !archivedPhones.has(c.phone));
 
     if (sectionTab === "people") result = result.filter(c => !c.isGroup);
     else if (sectionTab === "groups") result = result.filter(c => c.isGroup);
@@ -1163,14 +1243,14 @@ export default function ConversationsPage() {
     }
 
     return result;
-  }, [conversations, searchQuery, filterType, sectionTab, dateFrom, dateTo]);
+  }, [conversations, searchQuery, filterType, sectionTab, dateFrom, dateTo, archivedPhones]);
 
   // Selected conversation
   const selectedConversation = useMemo(() => {
     return conversations.find(c => c.phone === selectedPhone) || null;
   }, [conversations, selectedPhone]);
 
-  // Feature 2: In-chat search results
+  // Feature 2: In-chat search results with highlight
   const chatSearchResults = useMemo(() => {
     if (!chatSearchQuery.trim() || !selectedConversation) return [];
     const q = chatSearchQuery.toLowerCase();
@@ -1178,6 +1258,17 @@ export default function ConversationsPage() {
       .map((msg, idx) => ({ msg, idx }))
       .filter(({ msg }) => msg.content?.toLowerCase().includes(q));
   }, [chatSearchQuery, selectedConversation]);
+
+  // Highlight search text in message content
+  function highlightText(text: string, query: string) {
+    if (!query) return text;
+    const parts = text.split(new RegExp(`(${query})`, 'gi'));
+    return parts.map((part, i) =>
+      part.toLowerCase() === query.toLowerCase()
+        ? <span key={i} className="bg-yellow-300 text-black rounded px-1">{part}</span>
+        : part
+    );
+  }
 
   // Auto scroll to bottom on new messages
   const selectedMsgCount = selectedConversation?.messages.length ?? 0;
@@ -1261,6 +1352,27 @@ export default function ConversationsPage() {
     });
     toast({ title: mutedPhones.has(phone) ? "تم إلغاء الكتم" : "تم كتم المحادثة 🔇" });
   }, [mutedPhones, toast]);
+
+  // Archive / Unarchive
+  const archiveConversation = useCallback((phone: string) => {
+    setArchivedPhones(prev => {
+      const next = new Set(prev);
+      next.add(phone);
+      localStorage.setItem("archived-conversations", JSON.stringify(Array.from(next)));
+      return next;
+    });
+    if (selectedPhone === phone) setSelectedPhone(null);
+    toast({ title: "تم أرشفة المحادثة ✓" });
+  }, [selectedPhone, toast]);
+
+  const unarchiveConversation = useCallback((phone: string) => {
+    setArchivedPhones(prev => {
+      const next = new Set(prev);
+      next.delete(phone);
+      localStorage.setItem("archived-conversations", JSON.stringify(Array.from(next)));
+      return next;
+    });
+  }, []);
 
   // Feature 11: Toggle sound
   const toggleSound = useCallback(() => {
@@ -1379,46 +1491,6 @@ export default function ConversationsPage() {
       }
       localStorage.setItem("msg-reactions", JSON.stringify(updated));
       return updated;
-    });
-    setShowReactionPicker(null);
-  }, []);
-
-  // Feature: Bookmark message
-  const toggleBookmark = useCallback((msgId: number) => {
-    setBookmarkedMessages(prev => {
-      const next = new Set(prev);
-      if (next.has(msgId)) next.delete(msgId); else next.add(msgId);
-      localStorage.setItem("bookmarked-msgs", JSON.stringify(Array.from(next)));
-      return next;
-    });
-  }, []);
-
-  // Feature: Save contact note
-  const saveContactNote = useCallback((phone: string, note: string) => {
-    setContactNotes(prev => {
-      const updated = { ...prev, [phone]: note };
-      localStorage.setItem("contact-notes", JSON.stringify(updated));
-      return updated;
-    });
-  }, []);
-
-  // Helper: convert File to base64
-  const fileToBase64 = useCallback((file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = reader.result as string;
-        // Strip the data:mime;base64, prefix
-        const base64 = result.split(",")[1];
-        resolve(base64);
-      };
-      reader.onerror = reject;
-      reader.onprogress = (e) => {
-        if (e.lengthComputable) {
-          setUploadProgress(Math.round((e.loaded / e.total) * 50)); // 0-50% for reading
-        }
-      };
-      reader.readAsDataURL(file);
     });
   }, []);
 
@@ -1566,9 +1638,26 @@ export default function ConversationsPage() {
     setMessageLimit(prev => {
       const next = prev + 100;
       logger.log(LOG_LEVELS.INFO, "Loading more messages", { newLimit: next });
+      // When loading more, merge new messages with cache
+      if (messagesQuery.data) {
+        let merged = [...messagesQuery.data];
+        try {
+          const cached = localStorage.getItem("chat-messages-cache");
+          if (cached) {
+            const cachedArr = JSON.parse(cached);
+            for (const msg of cachedArr) {
+              if (!merged.find((m: any) => m.id === msg.id)) merged.push(msg);
+            }
+          }
+        } catch {}
+        setRawMessages(merged);
+        try {
+          localStorage.setItem("chat-messages-cache", JSON.stringify(merged));
+        } catch {}
+      }
       return next;
     });
-  }, []);
+  }, [messagesQuery.data]);
 
   // Handle Retry
   const handleRetry = useCallback(() => {
@@ -1940,12 +2029,54 @@ export default function ConversationsPage() {
                       title="معلومات جهة الاتصال">
                       <Info className="w-4 h-4" />
                     </button>
-                    {/* Conversation Actions Dropdown */}
-                    <div className="relative">
+                    {/* Conversation Actions Dropdown + Export/Import */}
+                    <div className="relative flex items-center gap-2">
                       <button onClick={() => setShowConvActions(!showConvActions)}
                         className={`p-2 rounded-lg transition-colors ${showConvActions ? "bg-white/10 text-foreground" : "text-muted-foreground hover:text-foreground hover:bg-white/5"}`}
                         title="إجراءات المحادثة">
                         <MoreVertical className="w-4 h-4" />
+                      </button>
+                      {/* Export all conversations */}
+                      <button onClick={() => {
+                        try {
+                          const all = localStorage.getItem("chat-messages-cache");
+                          if (all) {
+                            const blob = new Blob([all], { type: "application/json" });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = `جميع-المحادثات-${new Date().toISOString().slice(0,10)}.json`;
+                            document.body.appendChild(a);
+                            a.click();
+                            document.body.removeChild(a);
+                            URL.revokeObjectURL(url);
+                            toast({ title: "تم تصدير جميع المحادثات ✓" });
+                          }
+                        } catch {}
+                      }}
+                        className="p-2 rounded-lg bg-green-500/10 text-green-500 hover:bg-green-500/20 transition-colors"
+                        title="تصدير جميع المحادثات">
+                        <FileDown className="w-4 h-4" />
+                      </button>
+                      {/* Import conversations */}
+                      <input type="file" accept="application/json" style={{ display: 'none' }} id="import-conv-file"
+                        onChange={e => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            try {
+                              localStorage.setItem("chat-messages-cache", String(reader.result));
+                              toast({ title: "تم استيراد المحادثات ✓" });
+                              window.location.reload();
+                            } catch {}
+                          };
+                          reader.readAsText(file);
+                        }} />
+                      <button onClick={() => document.getElementById("import-conv-file")?.click()}
+                        className="p-2 rounded-lg bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 transition-colors"
+                        title="استيراد المحادثات">
+                        <Upload className="w-4 h-4" />
                       </button>
                       <AnimatePresence>
                         {showConvActions && (
@@ -1955,7 +2086,7 @@ export default function ConversationsPage() {
                             <ContextMenuItem icon={<RefreshCw className="w-3.5 h-3.5" />} label="تحديث المحادثة"
                               onClick={() => { queryClient.invalidateQueries({ queryKey: ["messages"] }); setShowConvActions(false); toast({ title: "تم التحديث ✓" }); }} />
                             <ContextMenuItem icon={<Archive className="w-3.5 h-3.5" />} label="أرشفة المحادثة"
-                              onClick={() => { setShowConvActions(false); toast({ title: "تم الأرشفة ✓" }); }} />
+                              onClick={() => { archiveConversation(selectedConversation.phone); setShowConvActions(false); }} />
                             <ContextMenuItem icon={selectedConversation.isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
                               label={selectedConversation.isPinned ? "إلغاء التثبيت" : "تثبيت"}
                               onClick={() => { togglePin(selectedConversation.phone); setShowConvActions(false); }} />
