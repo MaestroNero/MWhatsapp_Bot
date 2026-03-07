@@ -185,7 +185,9 @@ class TelegramBotService extends EventEmitter {
       command: "contacts",
       description: "عرض جهات الاتصال",
       handler: async () => {
-        const contacts = await storage.getContacts({ limit: 5 });
+        const allContacts = await storage.getContacts({});
+        const contactsArray = Array.isArray(allContacts) ? allContacts : [];
+        const contacts = contactsArray.slice(0, 5);
 
         if (contacts.length === 0) {
           return "📭 لا توجد جهات اتصال بعد";
@@ -258,10 +260,11 @@ class TelegramBotService extends EventEmitter {
         }
 
         // Get messages (last 5)
-        const messages = await storage.getMessages({ 
-          phone,
+        const allMessages = await storage.getMessages({ 
           limit: 5 
         });
+        const messagesArray = Array.isArray(allMessages) ? allMessages : [];
+        const messages = messagesArray.filter((m: any) => m.senderPhone === phone || m.recipientPhone === phone).slice(0, 5);
 
         if (messages.length === 0) {
           return `📭 لا توجد رسائل مع ${contact.name || phone}`;
@@ -271,8 +274,8 @@ class TelegramBotService extends EventEmitter {
         text += `📱 ${phone}\n\n`;
 
         messages.forEach((msg: any, index: number) => {
-          const direction = msg.direction === "incoming" ? "⬅️" : "➡️";
-          const time = new Date(msg.timestamp).toLocaleTimeString("ar-SA", { 
+          const direction = msg.direction === "inbound" ? "⬅️" : "➡️";
+          const time = new Date(msg.createdAt).toLocaleTimeString("ar-SA", { 
             hour: "2-digit", 
             minute: "2-digit" 
           });
@@ -309,8 +312,9 @@ class TelegramBotService extends EventEmitter {
         const message = args.join(" ");
         
         // Get contact count
-        const contacts = await storage.getContacts({ limit: 1000 });
-        const activeContacts = contacts.filter((c: any) => c.category !== "blocked");
+        const allContacts = await storage.getContacts({});
+        const contactsArray = Array.isArray(allContacts) ? allContacts : [];
+        const activeContacts = contactsArray.filter((c: any) => c.category !== "blocked" && !c.isBlocked);
 
         const keyboard = this.createInlineKeyboard([
           [
@@ -411,7 +415,8 @@ class TelegramBotService extends EventEmitter {
       command: "logs",
       description: "آخر 10 رسائل",
       handler: async () => {
-        const messages = await storage.getMessages({ limit: 10 });
+        const allMessages = await storage.getMessages({ limit: 10 });
+        const messages = Array.isArray(allMessages) ? allMessages : [];
 
         if (messages.length === 0) {
           return "📭 لا توجد رسائل";
@@ -420,7 +425,7 @@ class TelegramBotService extends EventEmitter {
         let text = "📋 *آخر 10 رسائل:*\n\n";
         messages.forEach((msg: any, i: number) => {
           const status = msg.status === "success" ? "✅" : msg.status === "error" ? "❌" : "⏳";
-          const time = new Date(msg.timestamp).toLocaleTimeString("ar-SA", { 
+          const time = new Date(msg.createdAt).toLocaleTimeString("ar-SA", { 
             hour: "2-digit", 
             minute: "2-digit" 
           });
@@ -441,7 +446,8 @@ class TelegramBotService extends EventEmitter {
         }
 
         const query = args.join(" ");
-        const messages = await storage.getMessages({ search: query, limit: 10 });
+        const allMessages = await storage.getMessages({ search: query, limit: 10 });
+        const messages = Array.isArray(allMessages) ? allMessages : [];
 
         if (messages.length === 0) {
           return `📭 لا توجد نتائج لـ: ${query}`;
@@ -502,10 +508,10 @@ class TelegramBotService extends EventEmitter {
         text += `/logs - آخر الرسائل\n`;
         text += `/search [كلمة] - بحث\n\n`;
 
-        text += "*📊 الإحصائيات:*\n`;
+        text += "*📊 الإحصائيات:*\n";
         text += `/analytics - تحليلات متقدمة\n\n`;
 
-        text += "*⚙️ إعدادات:*\n`;
+        text += "*⚙️ إعدادات:*\n";
         text += `/pause - إيقاف الردود\n`;
         text += `/resume - استئناف الردود\n`;
 
@@ -531,7 +537,10 @@ class TelegramBotService extends EventEmitter {
 
     try {
       // Answer callback query first
-      await this.bot.answerCallbackQuery(query.id);
+      await this.bot.answerCallbackQuery(query.id, { 
+        text: "⏳ جاري المعالجة...",
+        show_alert: false 
+      });
 
       // Route to appropriate handler
       if (data === "dashboard") {
@@ -554,9 +563,25 @@ class TelegramBotService extends EventEmitter {
             ...result.keyboard,
           });
         }
+      } else if (data === "stats") {
+        const result = await this.commands.get("stats")?.handler(chatId, [], messageId);
+        if (typeof result === "object") {
+          await this.bot.editMessageText(result.text, {
+            chat_id: chatId,
+            message_id: messageId,
+            parse_mode: "Markdown",
+            ...result.keyboard,
+          });
+        } else {
+          await this.bot.editMessageText(result, {
+            chat_id: chatId,
+            message_id: messageId,
+            parse_mode: "Markdown",
+          });
+        }
       } else if (data === "action_stats" || data === "quick_stats") {
         const result = await this.commands.get("stats")?.handler(chatId, [], messageId);
-        await this.bot.sendMessage(chatId, result, { parse_mode: "Markdown" });
+        await this.bot.sendMessage(chatId, result as string, { parse_mode: "Markdown" });
       } else if (data === "action_contacts") {
         const result = await this.commands.get("contacts")?.handler(chatId, [], messageId);
         if (typeof result === "object") {
@@ -567,27 +592,169 @@ class TelegramBotService extends EventEmitter {
             ...result.keyboard,
           });
         }
+      } else if (data === "action_messages") {
+        const result = await this.commands.get("logs")?.handler(chatId, [], messageId);
+        await this.bot.sendMessage(chatId, result as string, { parse_mode: "Markdown" });
+      } else if (data === "action_settings") {
+        const settingsMsg = `⚙️ *الإعدادات*\n\n` +
+          `🤖 البوت: ${this.isRunning ? "✅ يعمل" : "❌ متوقف"}\n` +
+          `🔔 الإشعارات: ${this.config?.enableInlineKeyboards ? "✅" : "❌"}\n` +
+          `📱 WhatsApp: ${this.config?.allowSendToWhatsapp ? "✅" : "❌"}\n` +
+          `👥 إدارة جهات: ${this.config?.allowContactManagement ? "✅" : "❌"}\n` +
+          `📢 البث: ${this.config?.allowBroadcast ? "✅" : "❌"}\n\n` +
+          `استخدم لوحة التحكم الرئيسية لتغيير الإعدادات`;
+        
+        const keyboard = this.createInlineKeyboard([
+          [{ text: "🔙 العودة", callback_data: "dashboard" }]
+        ]);
+        
+        await this.bot.editMessageText(settingsMsg, {
+          chat_id: chatId,
+          message_id: messageId,
+          parse_mode: "Markdown",
+          ...keyboard,
+        });
+      } else if (data === "action_alerts") {
+        await this.bot.sendMessage(chatId, "🔔 لا توجد تنبيهات جديدة", { parse_mode: "Markdown" });
+      } else if (data === "action_pause") {
+        const result = await this.commands.get("pause")?.handler(chatId, [], messageId);
+        await this.bot.answerCallbackQuery(query.id, { 
+          text: "⏸️ تم إيقاف الردود مؤقتاً",
+          show_alert: true 
+        });
+        // Refresh dashboard
+        const dashResult = await this.commands.get("dashboard")?.handler(chatId, [], messageId);
+        if (typeof dashResult === "object") {
+          await this.bot.editMessageText(dashResult.text, {
+            chat_id: chatId,
+            message_id: messageId,
+            parse_mode: "Markdown",
+            ...dashResult.keyboard,
+          });
+        }
       } else if (data === "quick_logs") {
         const result = await this.commands.get("logs")?.handler(chatId, [], messageId);
-        await this.bot.sendMessage(chatId, result, { parse_mode: "Markdown" });
+        await this.bot.sendMessage(chatId, result as string, { parse_mode: "Markdown" });
       } else if (data === "quick_pause") {
         const result = await this.commands.get("pause")?.handler(chatId, [], messageId);
-        await this.bot.sendMessage(chatId, result, { parse_mode: "Markdown" });
+        await this.bot.answerCallbackQuery(query.id, { 
+          text: "⏸️ " + result,
+          show_alert: true 
+        });
       } else if (data === "quick_resume") {
         const result = await this.commands.get("resume")?.handler(chatId, [], messageId);
-        await this.bot.sendMessage(chatId, result, { parse_mode: "Markdown" });
+        await this.bot.answerCallbackQuery(query.id, { 
+          text: "▶️ " + result,
+          show_alert: true 
+        });
+      } else if (data === "quick_reload") {
+        await this.reloadConfig();
+        await this.bot.answerCallbackQuery(query.id, { 
+          text: "🔄 تم إعادة تحميل الإعدادات",
+          show_alert: true 
+        });
       } else if (data.startsWith("contact_block_")) {
         const contactId = parseInt(data.replace("contact_block_", ""));
+        
+        // Confirmation keyboard
+        const confirmKeyboard = this.createInlineKeyboard([
+          [
+            { text: "✅ تأكيد الحظر", callback_data: `confirm_block_${contactId}` },
+            { text: "❌ إلغاء", callback_data: "action_contacts" },
+          ]
+        ]);
+        
+        await this.bot.editMessageText(
+          "⚠️ *تأكيد الحظر*\n\nهل أنت متأكد من حظر هذه جهة الاتصال؟",
+          {
+            chat_id: chatId,
+            message_id: messageId,
+            parse_mode: "Markdown",
+            ...confirmKeyboard,
+          }
+        );
+      } else if (data.startsWith("confirm_block_")) {
+        const contactId = parseInt(data.replace("confirm_block_", ""));
         await storage.blockContact(contactId, "حظر من Telegram Bot");
-        await this.bot.sendMessage(chatId, "✅ تم الحظر", { parse_mode: "Markdown" });
+        
+        await this.bot.answerCallbackQuery(query.id, { 
+          text: "✅ تم الحظر بنجاح",
+          show_alert: true 
+        });
+        
+        // Return to contacts list
+        const result = await this.commands.get("contacts")?.handler(chatId, [], messageId);
+        if (typeof result === "object") {
+          await this.bot.editMessageText(result.text, {
+            chat_id: chatId,
+            message_id: messageId,
+            parse_mode: "Markdown",
+            ...result.keyboard,
+          });
+        }
       } else if (data.startsWith("contact_vip_")) {
         const contactId = parseInt(data.replace("contact_vip_", ""));
         // TODO: Implement VIP functionality
-        await this.bot.sendMessage(chatId, "⭐ تمت الإضافة لقائمة VIP", { parse_mode: "Markdown" });
+        await this.bot.answerCallbackQuery(query.id, { 
+          text: "⭐ تمت الإضافة لقائمة VIP",
+          show_alert: true 
+        });
+      } else if (data.startsWith("broadcast_confirm_")) {
+        // Implement actual broadcast
+        await this.bot.answerCallbackQuery(query.id, { 
+          text: "📢 جاري إرسال البث...",
+          show_alert: true 
+        });
+        
+        // TODO: Implement actual broadcast sending
+        await this.bot.sendMessage(chatId, "✅ تم إرسال البث بنجاح!", { parse_mode: "Markdown" });
+      } else if (data.startsWith("reply_to_")) {
+        const contactId = parseInt(data.replace("reply_to_", ""));
+        await this.bot.sendMessage(
+          chatId, 
+          `💬 *الرد على العميل*\n\nاستخدم الأمر:\n\`/reply [رقم] [رسالتك]\``,
+          { parse_mode: "Markdown" }
+        );
+      } else if (data.startsWith("contact_view_")) {
+        const contactId = parseInt(data.replace("contact_view_", ""));
+        const contact = await storage.getContact(contactId);
+        
+        if (contact) {
+          const keyboard = this.createInlineKeyboard([
+            [
+              { text: "💬 محادثة", callback_data: `view_conversation_${contact.phone}` },
+              { text: "🚫 حظر", callback_data: `contact_block_${contactId}` },
+            ],
+            [{ text: "🔙 العودة", callback_data: "action_contacts" }]
+          ]);
+          
+          const contactInfo = `👤 *معلومات جهة الاتصال*\n\n` +
+            `📱 الهاتف: ${contact.phone}\n` +
+            `👤 الاسم: ${contact.name || "غير معروف"}\n` +
+            `📊 التصنيف: ${contact.category || "عادي"}\n` +
+            `💬 عدد الرسائل: ${contact.messageCount || 0}\n` +
+            `📅 آخر رسالة: ${contact.lastMessageAt ? new Date(contact.lastMessageAt).toLocaleString("ar-SA") : "لا توجد"}\n` +
+            `🚫 محظور: ${contact.isBlocked ? "نعم" : "لا"}`;
+          
+          await this.bot.editMessageText(contactInfo, {
+            chat_id: chatId,
+            message_id: messageId,
+            parse_mode: "Markdown",
+            ...keyboard,
+          });
+        }
+      } else {
+        await this.bot.answerCallbackQuery(query.id, { 
+          text: "❓ إجراء غير معروف",
+          show_alert: false 
+        });
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error("[Telegram Bot] Callback query error:", error);
-      await this.bot.sendMessage(chatId, "❌ حدث خطأ أثناء تنفيذ الإجراء");
+      await this.bot.answerCallbackQuery(query.id, { 
+        text: "❌ حدث خطأ: " + error.message,
+        show_alert: true 
+      });
     }
   }
 

@@ -19,10 +19,10 @@ import {
 import OpenAI from "openai";
 import { processKeywordRules, checkBlockedWords, testMessage } from "./keyword-engine";
 import { whatsappService } from "./integrations/whatsapp";
-import { telegramBot } from "./telegram-bot";
+import { telegramBot } from "./integrations/telegram-bot";
 import { emitNewMessage, emitMessageStatus, emitStatsUpdate, emitNotification, emitDataChanged } from "./websocket";
 import { db } from "./db";
-import { contacts, messages, violations, telegramForwardLog } from "@shared/schema";
+import { contacts, messages, violations, telegramForwardLog, telegramConfig as telegramConfigTable } from "@shared/schema";
 import { gt, lt, and, eq } from "drizzle-orm";
 import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
@@ -2762,6 +2762,32 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   }, 6 * 60 * 60 * 1000); // Every 6 hours
   console.log("✅ Auto-clear expired warnings scheduled (every 6 hours)");
+
+  // Initialize Telegram Bot on startup (if configured)
+  (async () => {
+    try {
+      const [telegramConfig] = await db.select().from(telegramConfigTable).limit(1);
+      
+      if (telegramConfig && telegramConfig.isActive && telegramConfig.botToken) {
+        console.log("[Telegram Bot] 🤖 Initializing bot...");
+        await telegramBot.initialize({
+          token: telegramConfig.botToken,
+          adminChatId: telegramConfig.adminChatId || "",
+          isActive: telegramConfig.isActive,
+          adminChatIds: telegramConfig.adminChatIds,
+          enableInlineKeyboards: telegramConfig.enableInlineKeyboards,
+          allowSendToWhatsapp: telegramConfig.allowSendToWhatsapp,
+          allowContactManagement: telegramConfig.allowContactManagement,
+          allowBroadcast: telegramConfig.allowBroadcast,
+        });
+        console.log("[Telegram Bot] ✅ Bot initialized successfully!");
+      } else {
+        console.log("[Telegram Bot] ⚠️ Bot not configured or inactive");
+      }
+    } catch (error) {
+      console.error("[Telegram Bot] ❌ Failed to initialize:", (error as Error).message);
+    }
+  })();
 
   return httpServer;
 }
