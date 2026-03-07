@@ -888,6 +888,76 @@ class TelegramBotService extends EventEmitter {
   }
 
   /**
+   * Test bot connection
+   */
+  async testConnection(): Promise<{ success: boolean; botInfo?: any; error?: string }> {
+    try {
+      if (!this.config?.token) {
+        return { success: false, error: "Bot token not configured" };
+      }
+
+      // Test by calling getMe API
+      const response = await fetch(`https://api.telegram.org/bot${this.config.token}/getMe`);
+      const data = await response.json();
+
+      if (data.ok) {
+        return { 
+          success: true, 
+          botInfo: {
+            id: data.result.id,
+            username: data.result.username,
+            first_name: data.result.first_name,
+          }
+        };
+      } else {
+        return { success: false, error: data.description || "Unknown error" };
+      }
+    } catch (error: any) {
+      console.error("[Telegram] Test connection error:", error);
+      return { success: false, error: error.message || "Connection failed" };
+    }
+  }
+
+  /**
+   * Send message to specific chat
+   */
+  async sendMessage(chatId: string | number, message: string, options?: any): Promise<boolean> {
+    if (!this.bot) {
+      // If bot is not initialized, use direct API
+      if (!this.config?.token) return false;
+      
+      try {
+        const response = await fetch(`https://api.telegram.org/bot${this.config.token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: message,
+            parse_mode: 'Markdown',
+            ...options,
+          }),
+        });
+        const data = await response.json();
+        return data.ok;
+      } catch (error) {
+        console.error("[Telegram] Send message error:", error);
+        return false;
+      }
+    }
+
+    try {
+      await this.bot.sendMessage(chatId, message, {
+        parse_mode: "Markdown",
+        ...options,
+      });
+      return true;
+    } catch (error) {
+      console.error("[Telegram] Send message error:", error);
+      return false;
+    }
+  }
+
+  /**
    * Reload configuration
    */
   async reloadConfig(): Promise<void> {

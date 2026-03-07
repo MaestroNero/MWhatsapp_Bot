@@ -288,6 +288,13 @@ class WhatsAppService extends EventEmitter {
 
         this.emit("ready");
         this.emit("status", this.status);
+
+        // Auto-sync existing chats so conversations appear immediately (like WhatsApp Web)
+        setTimeout(() => {
+          this.syncChatsToDb(80).catch(e =>
+            console.error("[WhatsApp] Auto sync error:", e.message)
+          );
+        }, 2000); // Wait 2s for WA to fully load chat list
       });
 
       // Authenticated event
@@ -603,6 +610,141 @@ class WhatsAppService extends EventEmitter {
   async getGroups(): Promise<any[]> {
     const chats = await this.getChats();
     return chats.filter((chat) => chat.isGroup);
+  }
+
+  /**
+   * Sync existing WhatsApp chats into the database.
+   * This makes all conversations visible immediately after connecting —
+   * exactly like WhatsApp Web shows all chats without waiting for new messages.
+   */
+  async syncChatsToDb(limit = 60): Promise<{ synced: number; skipped: number }> {
+    if (!this.client || !this.status.isReady) {
+      return { synced: 0, skipped: 0 };
+    }
+
+    console.log("[WhatsApp] 📥 Starting chat sync...");
+
+    const { storage } = await import("../storage");
+
+    let synced = 0;
+    let skipped = 0;
+
+    try {
+      const allChats: any[] = await this.client.getChats();
+
+      // Filter out broadcast/status, sort by latest activity, take top N
+      const chats = allChats
+        .filter((c: any) => {
+          const id = c.id?._serialized || "";
+          return (
+            id !== "status@broadcast" &&
+            !id.includes("@broadcast") &&
+            !id.includes("@newsletter") &&
+            (c.lastMessage || c.timestamp)
+          );
+        })
+        .sort((a: any, b: any) => {
+          const aTs = a.lastMessage?.timestamp || a.timestamp || 0;
+          const bTs = b.lastMessage?.timestamp || b.timestamp || 0;
+          return bTs - aTs;
+        })
+        .slice(0, limit);
+
+      console.log(`[WhatsApp] Syncing ${chats.length} chats (from ${allChats.length} total)`);
+
+      for (const chat of chats) {
+        try {
+          const lastMsg = chat.lastMessage;
+          if (!lastMsg) {
+            skipped++;
+            continue;
+          }
+
+          const msgId: string =
+            lastMsg.id?._serialized ||
+            `sync-${chat.id._serialized}-${lastMsg.timestamp}`;
+
+          const isGroup: boolean = chat.isGroup;
+          // phone = chat ID without suffix (@c.us or @g.us)
+          const phone: string = chat.id?.user || chat.id?._serialized?.replace(/@.*/, "");
+          const chatName: string = chat.name || phone;
+          const direction: string = lastMsg.fromMe ? "outbound" : "inbound";
+          const msgType: string = lastMsg.type === "chat" ? "text" : (lastMsg.type || "text");
+          const content: string =
+            lastMsg.body?.trim() ||
+            (msgType !== "text" ? `[${msgType}]` : "");
+          const ts = new Date((lastMsg.timestamp || Math.floor(Date.now() / 1000)) * 1000);
+
+          // For groups, use the full @g.us ID as conversationId so grouping is consistent
+          // with live messages. For private chats, use the phone number.
+          const chatIdSerialized: string = chat.id._serialized; // e.g. "120363...@g.us" or "966...@c.us"
+          const convId: string = isGroup ? chatIdSerialized : phone;
+
+          // Skip if already in DB — but patch conversationId if it was missing/wrong
+          const existing = await storage.getMessageByMessageId(msgId);
+          if (existing) {
+            if (!existing.conversationId || existing.conversationId !== convId) {
+              await storage.updateMessage(existing.id, { conversationId: convId } as any);
+            }
+            skipped++;
+            continue;
+          }
+
+          await storage.createMessage({
+            messageId: msgId,
+            webhookId: "wa-sync",
+            senderName: lastMsg.fromMe ? "أنت" : chatName,
+            senderPhone: phone,
+            senderPlatform: "whatsapp",
+            content,
+            messageType: msgType,
+            status: "success",
+            responseMethod: "sync",
+            direction,
+            isGroup,
+            groupName: isGroup ? chatName : null,
+            conversationId: convId,
+            createdAt: ts,
+          } as any);
+
+          // Upsert contact for private chats
+          if (!isGroup) {
+            const contact = await storage.getContactByPhone(phone);
+            if (!contact) {
+              await storage.createContact({
+                phone,
+                name: chatName !== phone ? chatName : null,
+                platform: "whatsapp",
+                totalMessages: 1,
+                lastMessageAt: ts as any,
+              });
+            }
+          }
+
+          synced++;
+        } catch (chatErr: any) {
+          // Duplicate key = already exists, count as skipped
+          if (chatErr?.code === "ER_DUP_ENTRY" || chatErr?.errno === 1062) {
+            skipped++;
+          } else {
+            console.warn(`[WhatsApp] Sync error for chat ${chat.id?._serialized}:`, chatErr.message);
+            skipped++;
+          }
+        }
+      }
+    } catch (e: any) {
+      console.error("[WhatsApp] syncChatsToDb fatal error:", e.message);
+    }
+
+    console.log(`[WhatsApp] ✅ Chat sync done — synced: ${synced}, skipped: ${skipped}`);
+
+    // Tell all connected browser tabs to refresh their conversation list
+    if (synced > 0) {
+      const { emitDataChanged } = await import("../websocket");
+      emitDataChanged("messages", "created");
+    }
+
+    return { synced, skipped };
   }
 
   /**

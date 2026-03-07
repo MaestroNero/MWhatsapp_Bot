@@ -341,7 +341,7 @@ show_info() {
 # ============================================================
 
 show_menu() {
-    print_header "NexusFlow Database Manager"
+    print_header "WMNBot Database Manager"
     echo "1. Full Backup (Schema + Data)"
     echo "2. Schema-Only Backup"
     echo "3. Data-Only Backup"
@@ -429,7 +429,7 @@ else
             fi
             ;;
         help|--help|-h)
-            print_header "NexusFlow Database Manager - Help"
+            print_header "WMNBot Database Manager - Help"
             echo "Usage: $0 [command] [options]"
             echo ""
             echo "Commands:"

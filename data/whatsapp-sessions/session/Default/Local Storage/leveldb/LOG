@@ -1,3 +1,14 @@
-2026/03/07-05:15:01.048 42c35 Reusing MANIFEST /home/nero/Downloads/qcdma work /Chat-Enhance/data/whatsapp-sessions/session/Default/Local Storage/leveldb/MANIFEST-000001
-2026/03/07-05:15:01.052 42c35 Recovering log #39
-2026/03/07-05:15:01.052 42c35 Reusing old log /home/nero/Downloads/qcdma work /Chat-Enhance/data/whatsapp-sessions/session/Default/Local Storage/leveldb/000039.log 
+2026/03/07-10:49:01.425 822f2 Reusing MANIFEST /home/nero/Downloads/qcdma work /Chat-Enhance/data/whatsapp-sessions/session/Default/Local Storage/leveldb/MANIFEST-000001
+2026/03/07-10:49:01.431 822f2 Recovering log #48
+2026/03/07-10:49:01.431 822f2 Level-0 table #51: started
+2026/03/07-10:49:01.440 822f2 Level-0 table #51: 13625 bytes OK
+2026/03/07-10:49:01.450 822f2 Delete type=0 #48
+2026/03/07-10:49:01.451 822f4 Compacting 4@0 + 1@1 files
+2026/03/07-10:49:01.462 822f4 Generated table #53@0: 103 keys, 10032 bytes
+2026/03/07-10:49:01.462 822f4 Compacted 4@0 + 1@1 files => 10032 bytes
+2026/03/07-10:49:01.471 822f4 compacted to: files[ 0 1 0 0 0 0 0 ]
+2026/03/07-10:49:01.472 822f4 Delete type=2 #51
+2026/03/07-10:49:01.472 822f4 Delete type=2 #40
+2026/03/07-10:49:01.472 822f4 Delete type=2 #49
+2026/03/07-10:49:01.472 822f4 Delete type=2 #46
+2026/03/07-10:49:01.472 822f4 Delete type=2 #43

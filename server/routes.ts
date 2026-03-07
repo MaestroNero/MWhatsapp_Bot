@@ -19,13 +19,15 @@ import {
 import OpenAI from "openai";
 import { processKeywordRules, checkBlockedWords, testMessage } from "./keyword-engine";
 import { whatsappService } from "./integrations/whatsapp";
-import { telegramBot } from "./integrations/telegram-bot";
+// import { telegramBot } from "./integrations/telegram-bot"; // Old version
+import { telegramBotEnhanced as telegramBot } from "./integrations/telegram-bot-enhanced"; // Enhanced version with Reply Keyboard
 import { emitNewMessage, emitMessageStatus, emitStatsUpdate, emitNotification, emitDataChanged } from "./websocket";
 import { db } from "./db";
 import { contacts, messages, violations, telegramForwardLog, telegramConfig as telegramConfigTable } from "@shared/schema";
 import { gt, lt, and, eq } from "drizzle-orm";
 import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
+import { log } from "./index";
 
 // ========================
 // AI CLIENT - dynamic based on stored config
@@ -1386,7 +1388,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const clientId = "Iv1.b507a08c87ecfe98"; // GitHub Copilot CLI client ID (public)
       const resp = await fetch("https://github.com/login/device/code", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": "NexusFlow/1.0" },
+        headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": "WMNBot/1.0" },
         body: JSON.stringify({ client_id: clientId, scope: "copilot" }),
       });
       if (!resp.ok) {
@@ -1439,7 +1441,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             headers: {
               Authorization: `token ${data.access_token}`,
               Accept: "application/json",
-              "User-Agent": "NexusFlow/1.0",
+              "User-Agent": "WMNBot/1.0",
             },
           });
           if (copilotResp.ok) {
@@ -2271,7 +2273,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
               isGroup: msg.isGroup,
               groupName: msg.groupName,
               responseMethod: "contact_blocked",
-              conversationId: senderPhone,
+              conversationId: msg.isGroup ? (msg.groupId || msg.groupName || senderPhone) : senderPhone,
             });
             
             // Re-apply real WhatsApp block immediately (they bypassed somehow)
@@ -2380,7 +2382,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
                 isGroup: msg.isGroup,
                 groupName: msg.groupName,
                 responseMethod: "blocked_word",
-                conversationId: senderPhone,
+                conversationId: msg.isGroup ? (msg.groupId || msg.groupName || senderPhone) : senderPhone,
               });
               
               // Emit blocked message event
@@ -2490,6 +2492,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         if (shouldRespond && msg.isGroup && !botSettings.replyToGroups) {
           shouldRespond = false;
           skipReason = "groups_disabled";
+          console.log(`[WhatsApp] ⛔ shouldRespond=false: replyToGroups is OFF in bot settings. Group: ${msg.groupId}`);
         }
         
         if (shouldRespond && !msg.isGroup && !botSettings.replyToPrivate) {
@@ -2503,6 +2506,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           if (allowedGroupIds.length > 0 && !allowedGroupIds.includes(msg.groupId || "")) {
             shouldRespond = false;
             skipReason = "group_not_allowed";
+            console.log(`[WhatsApp] ⛔ shouldRespond=false: groupId "${msg.groupId}" not in allowedGroups [${botSettings.allowedGroups}] (bot settings)`);
           }
         }
         
@@ -2663,7 +2667,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             groupName: msg.groupName,
             responseMethod,
             matchedRuleId: keywordResult.rule?.id,
-            conversationId: senderPhone,
+            conversationId: msg.isGroup ? (msg.groupId || msg.groupName || senderPhone) : senderPhone,
             metadata: msg.hasMedia ? {
               hasMedia: true,
               mediaType: msg.mediaType,
@@ -2761,15 +2765,16 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       console.error("[AutoClean] Warning cleanup error:", (e as Error).message);
     }
   }, 6 * 60 * 60 * 1000); // Every 6 hours
-  console.log("✅ Auto-clear expired warnings scheduled (every 6 hours)");
+  log("✅ Auto-clear expired warnings scheduled (every 6 hours)");
 
   // Initialize Telegram Bot on startup (if configured)
+  log("[Telegram Bot] 🔍 Preparing to initialize...");
   (async () => {
     try {
       const [telegramConfig] = await db.select().from(telegramConfigTable).limit(1);
       
       if (telegramConfig && telegramConfig.isActive && telegramConfig.botToken) {
-        console.log("[Telegram Bot] 🤖 Initializing bot...");
+        log("[Telegram Bot] 🤖 Initializing bot...");
         await telegramBot.initialize({
           token: telegramConfig.botToken,
           adminChatId: telegramConfig.adminChatId || "",
@@ -2779,10 +2784,14 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           allowSendToWhatsapp: telegramConfig.allowSendToWhatsapp,
           allowContactManagement: telegramConfig.allowContactManagement,
           allowBroadcast: telegramConfig.allowBroadcast,
+          forwardEnabled: telegramConfig.forwardEnabled,
+          forwardKeywords: telegramConfig.forwardKeywords,
+          forwardAllMessages: telegramConfig.forwardAllMessages,
+          includeContactInfo: telegramConfig.includeContactInfo,
         });
-        console.log("[Telegram Bot] ✅ Bot initialized successfully!");
+        log("[Telegram Bot] ✅ Bot initialized successfully!");
       } else {
-        console.log("[Telegram Bot] ⚠️ Bot not configured or inactive");
+        log("[Telegram Bot] ⚠️ Bot not configured or inactive");
       }
     } catch (error) {
       console.error("[Telegram Bot] ❌ Failed to initialize:", (error as Error).message);

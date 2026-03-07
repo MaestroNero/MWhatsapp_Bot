@@ -105,6 +105,11 @@ export class DatabaseStorage {
     return message;
   }
 
+  async getMessageByMessageId(messageId: string) {
+    const [message] = await db.select().from(messages).where(eq(messages.messageId, messageId));
+    return message;
+  }
+
   async createMessage(data: InsertMessage) {
     const result = await db.insert(messages).values(data);
     const insertId = (result as any)[0]?.insertId;

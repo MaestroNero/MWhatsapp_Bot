@@ -153,6 +153,20 @@ router.post("/restart", async (req: Request, res: Response) => {
 });
 
 /**
+ * POST /api/whatsapp/sync-chats
+ * Sync existing WhatsApp chats into the database so they appear in conversations
+ */
+router.post("/sync-chats", async (req: Request, res: Response) => {
+  try {
+    const limit = parseInt(req.query.limit as string) || 60;
+    const result = await whatsappService.syncChatsToDb(limit);
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
  * POST /api/whatsapp/refresh-qr
  * Force-generate a new QR code without clearing session
  */

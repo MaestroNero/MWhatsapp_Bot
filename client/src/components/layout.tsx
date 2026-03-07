@@ -24,6 +24,7 @@ function cn(...inputs: ClassValue[]) {
 
 interface LayoutProps {
   children: ReactNode;
+  noPadding?: boolean;
 }
 
 // Navigation groups for better organization
@@ -72,7 +73,7 @@ const navGroups = [
   },
 ];
 
-export function Layout({ children }: LayoutProps) {
+export function Layout({ children, noPadding }: LayoutProps) {
   const [location] = useLocation();
   const { user, logout } = useAuth();
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -133,7 +134,7 @@ export function Layout({ children }: LayoutProps) {
             animate={{ opacity: 1, x: 0 }}
             className="font-bold text-lg tracking-tight bg-gradient-to-r from-white to-white/70 bg-clip-text"
           >
-            NexusFlow
+            WMNBot
           </motion.span>
         )}
         {isMobileView && (
@@ -335,7 +336,7 @@ export function Layout({ children }: LayoutProps) {
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center border border-primary/20">
               <Bot className="w-4 h-4 text-primary" />
             </div>
-            <span className="font-bold text-lg">NexusFlow</span>
+            <span className="font-bold text-lg">WMNBot</span>
           </div>
           <button
             onClick={() => setIsMobileMenuOpen(true)}
@@ -393,8 +394,8 @@ export function Layout({ children }: LayoutProps) {
         {/* Subtle background gradient */}
         <div className="fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-[1000px] h-[400px] bg-primary/5 blur-[150px] rounded-full pointer-events-none" />
         
-        <div className="relative z-10 p-3 sm:p-4 md:p-6 lg:p-8 w-full">
-          <div className="w-full overflow-hidden">
+        <div className={`relative z-10 w-full ${noPadding ? "" : "p-3 sm:p-4 md:p-6 lg:p-8"}`}>
+          <div className={`w-full ${noPadding ? "" : "overflow-hidden"}`}>
             {children}
           </div>
         </div>

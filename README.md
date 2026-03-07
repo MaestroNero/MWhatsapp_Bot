@@ -130,5 +130,5 @@ MIT License
 ---
 
 <div align="center">
-  <b>Made with ❤️ by NexusFlow Team</b>
+  <b>Made with ❤️ by Maestro Nero </b>
 </div>
