@@ -14,7 +14,7 @@
 import { EventEmitter } from "events";
 import { storage } from "../storage";
 import { db } from "../db";
-import { telegramConfig, contacts as contactsTable, templates as templatesTable, messages as messagesTable } from "../../shared/schema";
+import { telegramConfig, telegramForwardLog, contacts as contactsTable, templates as templatesTable, messages as messagesTable } from "../../shared/schema";
 import { eq, desc, and, like, or } from "drizzle-orm";
 
 // ============================================================
@@ -30,6 +30,10 @@ export interface TelegramBotConfig {
   allowSendToWhatsapp?: boolean;
   allowContactManagement?: boolean;
   allowBroadcast?: boolean;
+  forwardEnabled?: boolean;
+  forwardKeywords?: string | null;
+  forwardAllMessages?: boolean;
+  includeContactInfo?: boolean;
 }
 
 export interface UserSession {
@@ -46,6 +50,16 @@ export interface TelegramCommand {
   emoji: string;
   requiresSession?: boolean;
   handler: (chatId: number, args: string[], messageId?: number) => Promise<any>;
+}
+
+export interface ForwardMessageData {
+  messageId: string;
+  senderPhone: string;
+  senderName: string;
+  messageContent: string;
+  matchedKeyword?: string;
+  isGroup?: boolean;
+  groupName?: string;
 }
 
 // ============================================================
@@ -549,6 +563,10 @@ class TelegramBotService extends EventEmitter {
   private isRunning = false;
   private commands: Map<string, TelegramCommand> = new Map();
   private sessionManager = new SessionManager();
+  private forwardEnabled = false;
+  private forwardKeywords: string[] = [];
+  private forwardAllMessages = false;
+  private includeContactInfo = true;
 
   constructor() {
     super();
@@ -2192,6 +2210,12 @@ class TelegramBotService extends EventEmitter {
       const BotConstructor = TelegramBot.default || TelegramBot;
 
       this.config = config;
+      this.forwardEnabled = !!config.forwardEnabled;
+      this.forwardKeywords = config.forwardKeywords
+        ? String(config.forwardKeywords).split(",").map(k => k.trim().toLowerCase()).filter(Boolean)
+        : [];
+      this.forwardAllMessages = !!config.forwardAllMessages;
+      this.includeContactInfo = config.includeContactInfo !== false;
       this.bot = new BotConstructor(config.token, { polling: true });
       this.isRunning = true;
 
@@ -2309,6 +2333,107 @@ class TelegramBotService extends EventEmitter {
     }
   }
 
+  private async sendHtmlMessage(chatId: string, text: string): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    try {
+      if (this.bot) {
+        const res = await this.bot.sendMessage(chatId, text, { parse_mode: "HTML" });
+        return { success: true, messageId: String(res.message_id) };
+      }
+      if (!this.config?.token) {
+        return { success: false, error: "لم يتم تكوين توكن البوت" };
+      }
+      const response = await fetch(`https://api.telegram.org/bot${this.config.token}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML" }),
+      });
+      const data = await response.json() as any;
+      if (data.ok) {
+        return { success: true, messageId: String(data.result.message_id) };
+      }
+      return { success: false, error: data.description || "Unknown error" };
+    } catch (error: any) {
+      return { success: false, error: error.message };
+    }
+  }
+
+  private shouldForwardMessage(messageContent: string): { should: boolean; matchedKeyword?: string } {
+    if (!this.config?.isActive || !this.forwardEnabled) {
+      console.log(`[Telegram Bot] shouldForwardMessage: forwarding disabled (isActive=${this.config?.isActive} forwardEnabled=${this.forwardEnabled})`);
+      return { should: false };
+    }
+    if (this.forwardAllMessages) {
+      return { should: true, matchedKeyword: "all_messages" };
+    }
+    if (this.forwardKeywords.length === 0) {
+      console.log("[Telegram Bot] shouldForwardMessage: no forward keywords configured");
+      return { should: false };
+    }
+    const lowercaseContent = (messageContent || "").toLowerCase();
+    console.log(`[Telegram Bot] shouldForwardMessage: checking content='${lowercaseContent.slice(0,200)}' against keywords=[${this.forwardKeywords.join(', ')}]`);
+    for (const keyword of this.forwardKeywords) {
+      if (lowercaseContent.includes(keyword)) {
+        console.log(`[Telegram Bot] shouldForwardMessage: matched keyword='${keyword}'`);
+        return { should: true, matchedKeyword: keyword };
+      }
+    }
+    return { should: false };
+  }
+
+  async forwardMessage(data: ForwardMessageData): Promise<boolean> {
+    if (!this.config?.adminChatId) {
+      console.log("[Telegram Bot] No admin chat ID configured");
+      return false;
+    }
+
+    // Always reload config before forwarding to ensure latest DB values
+    await this.reloadConfig();
+
+    const { should, matchedKeyword } = this.shouldForwardMessage(data.messageContent);
+    if (!should) return false;
+
+    let messageText = `🔔 <b>رسالة جديدة من واتساب</b>\n\n`;
+
+    if (matchedKeyword && matchedKeyword !== "all_messages") {
+      messageText += `🔑 <b>الكلمة المفتاحية:</b> ${matchedKeyword}\n\n`;
+    }
+
+    if (this.includeContactInfo) {
+      messageText += `👤 <b>المرسل:</b> ${data.senderName || "غير معروف"}\n`;
+      messageText += `📱 <b>الرقم:</b> ${data.senderPhone}\n`;
+      if (data.isGroup && data.groupName) {
+        messageText += `👥 <b>المجموعة:</b> ${data.groupName}\n`;
+      }
+      messageText += `\n`;
+    }
+
+    messageText += `📝 <b>الرسالة:</b>\n${data.messageContent}`;
+    messageText += `\n\n⏰ ${new Date().toLocaleString("ar-SA", { timeZone: "Asia/Riyadh" })}`;
+
+    const result = await this.sendHtmlMessage(this.config.adminChatId, messageText);
+
+    try {
+      await db.insert(telegramForwardLog).values({
+        messageId: data.messageId,
+        senderPhone: data.senderPhone,
+        senderName: data.senderName,
+        messageContent: data.messageContent,
+        matchedKeyword: matchedKeyword,
+        telegramMessageId: result.messageId,
+        status: result.success ? "sent" : "failed",
+        error: result.error,
+      });
+    } catch (error) {
+      console.error("[Telegram Bot] Error logging forward:", error);
+    }
+
+    if (!result.success) {
+      console.error(`[Telegram Bot] Forward failed: ${result.error}`);
+    }
+
+    return result.success;
+  }
+
   /**
    * Send alert to admin
    */
@@ -2352,9 +2477,20 @@ class TelegramBotService extends EventEmitter {
           allowSendToWhatsapp: config.allowSendToWhatsapp,
           allowContactManagement: config.allowContactManagement,
           allowBroadcast: config.allowBroadcast,
+          forwardEnabled: config.forwardEnabled,
+          forwardKeywords: config.forwardKeywords,
+          forwardAllMessages: config.forwardAllMessages,
+          includeContactInfo: config.includeContactInfo,
         };
+        this.forwardEnabled = !!config.forwardEnabled;
+        this.forwardKeywords = config.forwardKeywords
+          ? String(config.forwardKeywords).split(",").map(k => k.trim().toLowerCase()).filter(Boolean)
+          : [];
+        this.forwardAllMessages = !!config.forwardAllMessages;
+        this.includeContactInfo = config.includeContactInfo !== false;
 
         console.log("[Telegram Bot] Config reloaded successfully");
+        console.log(`[Telegram Bot] Config details: isActive=${this.config.isActive} forwardEnabled=${this.forwardEnabled} forwardAllMessages=${this.forwardAllMessages} forwardKeywords=[${this.forwardKeywords.join(', ')}] includeContactInfo=${this.includeContactInfo}`);
       }
     } catch (error) {
       console.error("[Telegram Bot] Error reloading config:", error);

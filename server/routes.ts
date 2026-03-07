@@ -2784,6 +2784,10 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           allowSendToWhatsapp: telegramConfig.allowSendToWhatsapp,
           allowContactManagement: telegramConfig.allowContactManagement,
           allowBroadcast: telegramConfig.allowBroadcast,
+          forwardEnabled: telegramConfig.forwardEnabled,
+          forwardKeywords: telegramConfig.forwardKeywords,
+          forwardAllMessages: telegramConfig.forwardAllMessages,
+          includeContactInfo: telegramConfig.includeContactInfo,
         });
         log("[Telegram Bot] ✅ Bot initialized successfully!");
       } else {
