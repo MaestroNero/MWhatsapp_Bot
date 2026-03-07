@@ -1,11 +1,11 @@
-import { useState, useRef, useMemo, useCallback } from "react";
+import { useState, useRef, useMemo, useCallback, useEffect } from "react";
 import { Layout } from "@/components/layout";
-import { useRules, useRuleMutations, useTemplates, useBotSettings, useUpdateBotSettings } from "@/hooks/use-api";
+import { useRules, useRuleMutations, useTemplates, useBotSettings, useUpdateBotSettings, useContacts } from "@/hooks/use-api";
 import {
   Plus, Edit, Trash2, Zap, TestTube, X, Copy, RotateCcw, Download, Upload,
   Clock, Timer, Shield, ChevronDown, ChevronUp, Search, Filter, SortAsc,
   SortDesc, LayoutGrid, LayoutList, CheckSquare, Square, Power, PowerOff,
-  BarChart3, Activity, Target, TrendingUp, Eye, Layers
+  BarChart3, Activity, Target, TrendingUp, Eye, Layers, Users, UserCheck, Globe, Hash
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -256,6 +256,68 @@ export default function RulesPage() {
     confirmText?: string; onConfirm: () => void;
   }>({ open: false, title: "", message: "", onConfirm: () => {} });
 
+  // Contact picker state
+  const [contactSearch, setContactSearch] = useState("");
+  const [showContactPicker, setShowContactPicker] = useState(false);
+  const contactPickerRef = useRef<HTMLDivElement>(null);
+  const { data: allContacts = [] } = useContacts();
+
+  // Close contact picker on outside click
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (contactPickerRef.current && !contactPickerRef.current.contains(e.target as Node)) {
+        setShowContactPicker(false);
+      }
+    }
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  // Scope mode: independent state (not derived), so clicking the button works immediately
+  const [scopeMode, setScopeModeState] = useState<"all" | "contacts" | "groups">("all");
+
+  function setScopeMode(mode: "all" | "contacts" | "groups") {
+    setScopeModeState(mode);
+    if (mode === "all") setForm(f => ({ ...f, targetContacts: null, targetGroups: null }));
+    else if (mode === "contacts") {
+      setForm(f => ({ ...f, targetGroups: null, applyToPrivate: true }));
+      setShowAdvanced(true);
+    }
+    else if (mode === "groups") {
+      setForm(f => ({ ...f, targetContacts: null, applyToGroups: true }));
+      setShowAdvanced(true);
+    }
+  }
+
+  // Contacts selected from picker
+  const selectedContactPhones = useMemo(() => {
+    if (!form.targetContacts) return [];
+    return form.targetContacts.split(",").map(s => s.trim()).filter(Boolean);
+  }, [form.targetContacts]);
+
+  function addContact(phone: string) {
+    const current = selectedContactPhones;
+    if (!current.includes(phone)) {
+      const updated = [...current, phone];
+      setForm(f => ({ ...f, targetContacts: updated.join(", ") }));
+    }
+    setContactSearch("");
+  }
+
+  function removeContact(phone: string) {
+    const updated = selectedContactPhones.filter(p => p !== phone);
+    setForm(f => ({ ...f, targetContacts: updated.length > 0 ? updated.join(", ") : null }));
+  }
+
+  // Filtered contacts for picker dropdown
+  const filteredContactSuggestions = useMemo(() => {
+    if (!contactSearch.trim()) return (allContacts as any[]).slice(0, 8);
+    const q = contactSearch.toLowerCase();
+    return (allContacts as any[]).filter((c: any) =>
+      (c.name || "").toLowerCase().includes(q) || (c.phone || "").includes(q)
+    ).slice(0, 8);
+  }, [allContacts, contactSearch]);
+
   // ═══════════════════════════════════════════
   // COMPUTED: Statistics
   // ═══════════════════════════════════════════
@@ -317,6 +379,7 @@ export default function RulesPage() {
   function openNew() {
     setEditing(null);
     setForm({ ...defaultForm });
+    setScopeModeState("all");
     setShowAdvanced(false);
     setShowPreview(false);
     setShowModal(true);
@@ -347,6 +410,10 @@ export default function RulesPage() {
       randomResponses: rule.randomResponses ?? false,
       messageTypeFilter: rule.messageTypeFilter || null,
     });
+    // Initialize scope mode from saved data
+    if (rule.targetContacts) setScopeModeState("contacts");
+    else if (rule.targetGroups) setScopeModeState("groups");
+    else setScopeModeState("all");
     setShowAdvanced(
       !!(rule.cooldownSeconds || rule.scheduleStart || rule.scheduleEnd || rule.scheduleDays ||
         rule.replyDelay || rule.targetContacts || rule.targetGroups || rule.messageTypeFilter || rule.caseSensitive)
@@ -989,6 +1056,8 @@ export default function RulesPage() {
                               {rule.scheduleStart && <span className="text-xs bg-purple-500/10 text-purple-400 px-1.5 py-0.5 rounded-full" title={`${rule.scheduleStart}-${rule.scheduleEnd}`}>📅</span>}
                               {rule.replyDelay > 0 && <span className="text-xs bg-yellow-500/10 text-yellow-400 px-1.5 py-0.5 rounded-full" title={`تأخير ${rule.replyDelay}ms`}>⏱</span>}
                               {rule.randomResponses && <span className="text-xs bg-pink-500/10 text-pink-400 px-1.5 py-0.5 rounded-full" title="ردود عشوائية">🎲</span>}
+                              {rule.targetContacts && <span className="text-xs bg-blue-500/10 text-blue-400 px-1.5 py-0.5 rounded-full" title={`مخصص لـ: ${rule.targetContacts}`}><UserCheck className="w-2.5 h-2.5 inline" /> {rule.targetContacts.split(",").length} جهة</span>}
+                              {rule.targetGroups && <span className="text-xs bg-purple-500/10 text-purple-400 px-1.5 py-0.5 rounded-full" title={`مجموعات: ${rule.targetGroups}`}><Users className="w-2.5 h-2.5 inline" /> {rule.targetGroups.split(",").length} مج</span>}
                             </div>
                           </div>
                         </div>
@@ -1036,8 +1105,33 @@ export default function RulesPage() {
                               {rule.scheduleStart && <div><span className="text-muted-foreground">الجدول:</span> {rule.scheduleStart} - {rule.scheduleEnd}</div>}
                               {rule.scheduleDays && <div><span className="text-muted-foreground">الأيام:</span> {rule.scheduleDays.split(",").map((d: string) => dayLabels[parseInt(d)]).join(", ")}</div>}
                               {rule.replyDelay > 0 && <div><span className="text-muted-foreground">تأخير الرد:</span> {rule.replyDelay}ms</div>}
-                              {rule.targetContacts && <div className="col-span-2"><span className="text-muted-foreground">جهات محددة:</span> {rule.targetContacts}</div>}
-                              {rule.targetGroups && <div className="col-span-2"><span className="text-muted-foreground">مجموعات محددة:</span> {rule.targetGroups}</div>}
+                              {rule.targetContacts && (
+                                <div className="col-span-2">
+                                  <div className="text-muted-foreground text-xs flex items-center gap-1 mb-1"><UserCheck className="w-3 h-3" /> نطاق الجهات:</div>
+                                  <div className="flex flex-wrap gap-1">
+                                    {rule.targetContacts.split(",").map((p: string) => p.trim()).filter(Boolean).map((phone: string) => {
+                                      const c = (allContacts as any[]).find((x: any) => x.phone === phone);
+                                      return (
+                                        <span key={phone} className="text-xs bg-blue-500/15 border border-blue-500/20 text-blue-300 px-2 py-0.5 rounded-full">
+                                          {c ? (c.name || phone) : phone}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                              {rule.targetGroups && (
+                                <div className="col-span-2">
+                                  <div className="text-muted-foreground text-xs flex items-center gap-1 mb-1"><Users className="w-3 h-3" /> نطاق المجموعات:</div>
+                                  <div className="flex flex-wrap gap-1">
+                                    {rule.targetGroups.split(",").map((g: string) => g.trim()).filter(Boolean).map((gid: string) => (
+                                      <span key={gid} className="text-xs bg-purple-500/15 border border-purple-500/20 text-purple-300 px-2 py-0.5 rounded-full font-mono max-w-[200px] truncate">
+                                        {gid}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
                               {rule.messageTypeFilter && <div><span className="text-muted-foreground">نوع الرسالة:</span> {rule.messageTypeFilter}</div>}
                               {rule.createdAt && (
                                 <div><span className="text-muted-foreground">تاريخ الإنشاء:</span> {new Date(rule.createdAt).toLocaleDateString("ar-SA")}</div>
@@ -1334,17 +1428,147 @@ export default function RulesPage() {
                           <input type="number" min={0} max={30000} step={500} value={form.replyDelay} onChange={e => setForm({...form, replyDelay: Number(e.target.value)})} className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary/30 transition-all" />
                         </div>
 
-                        <div className="bg-blue-500/5 border border-blue-500/10 rounded-lg p-3 space-y-2">
-                          <label className="text-sm font-medium flex items-center gap-2"><Shield className="w-4 h-4 text-blue-400" /> استهداف محدد</label>
-                          <p className="text-xs text-muted-foreground">طبّق القاعدة فقط على أرقام أو مجموعات محددة (افصل بفاصلة)</p>
-                          <div>
-                            <label className="text-xs text-muted-foreground">أرقام محددة</label>
-                            <input value={form.targetContacts || ""} onChange={e => setForm({...form, targetContacts: e.target.value || null})} className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary/30 transition-all" placeholder="967777123456, 967778654321" />
+                        {/* ─── Scope / Targeting Section ─── */}
+                        <div className="bg-blue-500/5 border border-blue-500/10 rounded-xl p-4 space-y-4">
+                          <div className="flex items-center gap-2">
+                            <Target className="w-4 h-4 text-blue-400" />
+                            <span className="text-sm font-semibold">نطاق تطبيق القاعدة</span>
                           </div>
-                          <div>
-                            <label className="text-xs text-muted-foreground">مجموعات محددة (Group IDs)</label>
-                            <input value={form.targetGroups || ""} onChange={e => setForm({...form, targetGroups: e.target.value || null})} className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary/30 transition-all" placeholder="120363123456@g.us" />
+                          <p className="text-xs text-muted-foreground -mt-2">حدد أين تُطبَّق هذه القاعدة — على الجميع أم على محادثات/مجموعات بعينها</p>
+
+                          {/* Scope mode radio */}
+                          <div className="grid grid-cols-3 gap-2">
+                            {[
+                              { mode: "all",      icon: <Globe className="w-4 h-4" />,     label: "الجميع",          desc: "كل المحادثات" },
+                              { mode: "contacts", icon: <UserCheck className="w-4 h-4" />, label: "جهات محددة",      desc: "أرقام بعينها" },
+                              { mode: "groups",   icon: <Users className="w-4 h-4" />,    label: "مجموعات محددة",   desc: "مجموعات بعينها" },
+                            ].map(({ mode, icon, label, desc }) => (
+                              <button
+                                key={mode}
+                                type="button"
+                                onClick={() => setScopeMode(mode as any)}
+                                className={`flex flex-col items-center gap-1 p-2.5 rounded-lg border text-center transition-all ${
+                                  scopeMode === mode
+                                    ? "bg-blue-500/20 border-blue-500/40 text-blue-400"
+                                    : "bg-white/5 border-white/10 hover:bg-white/10 text-muted-foreground"
+                                }`}
+                              >
+                                {icon}
+                                <span className="text-xs font-medium">{label}</span>
+                                <span className="text-[10px] opacity-70">{desc}</span>
+                              </button>
+                            ))}
                           </div>
+
+                          {/* Contact Picker */}
+                          {scopeMode === "contacts" && (
+                            <div className="space-y-2">
+                              <label className="text-xs font-medium text-blue-300 flex items-center gap-1.5"><UserCheck className="w-3 h-3" /> جهات الاتصال المستهدفة</label>
+
+                              {/* Selected chips */}
+                              {selectedContactPhones.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {selectedContactPhones.map(phone => {
+                                    const contact = (allContacts as any[]).find((c: any) => c.phone === phone);
+                                    return (
+                                      <span key={phone} className="flex items-center gap-1 bg-blue-500/15 border border-blue-500/30 text-blue-300 text-xs px-2 py-1 rounded-full">
+                                        <span>{contact ? (contact.name || phone) : phone}</span>
+                                        <button type="button" onClick={() => removeContact(phone)} className="hover:text-red-400 transition-colors ml-0.5">
+                                          <X className="w-3 h-3" />
+                                        </button>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {/* Search input */}
+                              <div className="relative" ref={contactPickerRef}>
+                                <div className="flex items-center gap-2 bg-black/30 border border-white/10 rounded-lg px-3 py-2 focus-within:border-blue-500/40 focus-within:ring-1 focus-within:ring-blue-500/20 transition-all">
+                                  <Search className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                                  <input
+                                    value={contactSearch}
+                                    onChange={e => { setContactSearch(e.target.value); setShowContactPicker(true); }}
+                                    onFocus={() => setShowContactPicker(true)}
+                                    placeholder="ابحث بالاسم أو الرقم..."
+                                    className="flex-1 bg-transparent outline-none text-sm placeholder:text-muted-foreground/50"
+                                  />
+                                </div>
+
+                                {/* Dropdown */}
+                                {showContactPicker && (
+                                  <div className="absolute z-50 mt-1 w-full bg-card border border-white/10 rounded-lg shadow-xl overflow-hidden">
+                                    {filteredContactSuggestions.length > 0 ? (
+                                      filteredContactSuggestions.map((c: any) => (
+                                        <button
+                                          key={c.phone}
+                                          type="button"
+                                          onClick={() => { addContact(c.phone); setShowContactPicker(false); }}
+                                          disabled={selectedContactPhones.includes(c.phone)}
+                                          className={`w-full flex items-center gap-3 px-3 py-2.5 hover:bg-white/5 transition-colors text-left ${
+                                            selectedContactPhones.includes(c.phone) ? "opacity-40 cursor-not-allowed" : ""
+                                          }`}
+                                        >
+                                          <div className="w-7 h-7 rounded-full bg-blue-500/20 flex items-center justify-center text-xs font-bold text-blue-400 shrink-0">
+                                            {(c.name || c.phone)?.[0]?.toUpperCase()}
+                                          </div>
+                                          <div className="flex-1 min-w-0">
+                                            <p className="text-sm font-medium truncate">{c.name || "بدون اسم"}</p>
+                                            <p className="text-xs text-muted-foreground">{c.phone}</p>
+                                          </div>
+                                          {selectedContactPhones.includes(c.phone) && <UserCheck className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
+                                        </button>
+                                      ))
+                                    ) : (
+                                      <div className="px-4 py-3 text-sm text-muted-foreground text-center">لا توجد نتائج</div>
+                                    )}
+                                    {/* Add raw phone option */}
+                                    {contactSearch.match(/^\d+$/) && !selectedContactPhones.includes(contactSearch) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => { addContact(contactSearch); setShowContactPicker(false); }}
+                                        className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-white/5 transition-colors text-left border-t border-white/5"
+                                      >
+                                        <Plus className="w-4 h-4 text-green-400" />
+                                        <span className="text-sm text-green-400">إضافة الرقم: {contactSearch}</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Groups input */}
+                          {scopeMode === "groups" && (
+                            <div className="space-y-2">
+                              <label className="text-xs font-medium text-purple-300 flex items-center gap-1.5"><Users className="w-3 h-3" /> معرّفات المجموعات (Group IDs)</label>
+                              {/* Group chips */}
+                              {(form.targetGroups || "").split(",").map(s => s.trim()).filter(Boolean).length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {(form.targetGroups || "").split(",").map(s => s.trim()).filter(Boolean).map(gid => (
+                                    <span key={gid} className="flex items-center gap-1 bg-purple-500/15 border border-purple-500/30 text-purple-300 text-xs px-2 py-1 rounded-full font-mono">
+                                      <Hash className="w-2.5 h-2.5" />
+                                      <span className="max-w-[120px] truncate">{gid}</span>
+                                      <button type="button" onClick={() => {
+                                        const updated = (form.targetGroups || "").split(",").map(s => s.trim()).filter(g => g !== gid);
+                                        setForm(f => ({ ...f, targetGroups: updated.length > 0 ? updated.join(", ") : null }));
+                                      }} className="hover:text-red-400 transition-colors">
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              <input
+                                value={form.targetGroups || ""}
+                                onChange={e => setForm({...form, targetGroups: e.target.value || null})}
+                                className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 focus:ring-2 focus:ring-purple-500/30 focus:border-purple-500/40 transition-all text-sm font-mono"
+                                placeholder="120363123456789@g.us, 120363987654321@g.us"
+                              />
+                              <p className="text-[10px] text-muted-foreground">يمكن الحصول على معرّف المجموعة من لوحة المحادثات</p>
+                            </div>
+                          )}
                         </div>
 
                         <div>

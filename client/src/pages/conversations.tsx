@@ -961,8 +961,55 @@ export default function ConversationsPage() {
     return () => { window.removeEventListener("online", onOnline); window.removeEventListener("offline", onOffline); };
   }, []);
 
-  // Data Fetching
-  const { data: rawMessages = [], isLoading, isError, error: fetchError, refetch } = useMessages({ limit: messageLimit });
+  // Data Fetching with cache
+  const [rawMessages, setRawMessages] = useState<any[]>(() => {
+    try {
+      const cached = localStorage.getItem("chat-messages-cache");
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [isLoading, setIsLoading] = useState(rawMessages.length === 0);
+  const [isError, setIsError] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [refetchFlag, setRefetchFlag] = useState(0);
+
+  // Always fetch from server on page load
+  const messagesQuery = useMessages({ limit: messageLimit });
+  const [usingCache, setUsingCache] = useState(false);
+
+  useEffect(() => {
+    if (messagesQuery.isLoading) {
+      setIsLoading(true);
+      setUsingCache(false);
+    } else if (messagesQuery.isError) {
+      // If fetch fails, fallback to cache
+      try {
+        const cached = localStorage.getItem("chat-messages-cache");
+        if (cached) {
+          setRawMessages(JSON.parse(cached));
+          setUsingCache(true);
+        }
+      } catch {}
+      setIsLoading(false);
+      setIsError(true);
+      setFetchError(messagesQuery.error ? String(messagesQuery.error) : null);
+    } else if (messagesQuery.data) {
+      setRawMessages(messagesQuery.data || []);
+      setIsLoading(false);
+      setIsError(false);
+      setFetchError(null);
+      setUsingCache(false);
+      try {
+        localStorage.setItem("chat-messages-cache", JSON.stringify(messagesQuery.data || []));
+      } catch {}
+    }
+  }, [messageLimit, refetchFlag, messagesQuery.data, messagesQuery.isLoading, messagesQuery.isError, messagesQuery.error]);
+
+  // Manual refetch
+  const refetch = () => setRefetchFlag(f => f + 1);
+
   const { data: contacts = [] } = useContacts();
   const { isConnected: wsConnected } = useWebSocket();
   const { messages: realtimeMessages } = useRealtimeMessages(selectedPhone || undefined);
@@ -971,7 +1018,9 @@ export default function ConversationsPage() {
   // Error handling
   useEffect(() => {
     if (isError && fetchError) {
-      const msg = fetchError instanceof Error ? fetchError.message : "فشل في جلب البيانات";
+      let msg = "فشل في جلب البيانات";
+      if (typeof fetchError === "string") msg = fetchError;
+      else if (fetchError && typeof fetchError === "object" && "message" in fetchError) msg = (fetchError as any).message;
       logger.log(LOG_LEVELS.ERROR, "Fetch error", { error: msg, retryCount });
       setErrorBanner(`خطأ في جلب المحادثات: ${msg}`);
     }
@@ -1599,6 +1648,11 @@ export default function ConversationsPage() {
           {errorBanner && (
             <div className="px-4 pt-2">
               <ErrorBanner error={errorBanner} onRetry={handleRetry} onDismiss={() => setErrorBanner(null)} />
+              {usingCache && (
+                <div className="mt-2 text-xs text-yellow-400 bg-yellow-500/10 rounded-lg p-2 border border-yellow-500/20">
+                  تم عرض الرسائل من النسخة المخزنة بالجهاز بسبب فشل الجلب من السيرفر.
+                </div>
+              )}
             </div>
           )}
         </AnimatePresence>
@@ -1861,7 +1915,7 @@ export default function ConversationsPage() {
                     {/* Feature 13: Mute */}
                     <button onClick={() => toggleMute(selectedConversation.phone)}
                       className={`p-2 rounded-lg transition-colors ${selectedConversation.isMuted ? "text-red-400" : "text-muted-foreground hover:text-foreground"} hover:bg-white/5`}
-                      title={selectedConversation.isMuted ? "إلغاء الكتم" : "كتم"}>
+                      title={selectedConversation.isMuted ? "إلغاء الكتم" : "كتم الإشعارات"}>
                       {selectedConversation.isMuted ? <BellOff className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
                     </button>
                     {/* Star */}

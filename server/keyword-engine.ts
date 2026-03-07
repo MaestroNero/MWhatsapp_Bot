@@ -172,31 +172,66 @@ export async function processKeywordRules(
 ): Promise<MatchResult> {
   try {
     const rules = await storage.getActiveKeywordRules();
+    console.log(`[KeywordEngine] Processing msg: "${content.substring(0, 60)}" | isGroup:${isGroup} | platform:${platform} | groupId:${groupId || "none"} | rules count:${rules.length}`);
 
     for (const rule of rules) {
       // Check platform filter
-      if (rule.platform && platform && rule.platform !== platform) continue;
+      if (rule.platform && platform && rule.platform !== platform) {
+        console.log(`[Rule:${rule.id}] SKIP - platform mismatch (rule:${rule.platform} vs msg:${platform})`);
+        continue;
+      }
 
       // Check group/private filter
-      if (isGroup && !rule.applyToGroups) continue;
-      if (!isGroup && !rule.applyToPrivate) continue;
+      // IMPORTANT: if targetGroups is explicitly set, bypass applyToGroups flag
+      // (user scoped the rule to specific groups — it should always be treated as group-enabled)
+      const hasTargetGroups = !!(rule.targetGroups && rule.targetGroups.trim());
+      const hasTargetContacts = !!(rule.targetContacts && rule.targetContacts.trim());
+
+      if (isGroup && !rule.applyToGroups && !hasTargetGroups) {
+        console.log(`[Rule:${rule.id}] SKIP - applyToGroups=false and no targetGroups set`);
+        continue;
+      }
+      if (!isGroup && !rule.applyToPrivate && !hasTargetContacts) {
+        console.log(`[Rule:${rule.id}] SKIP - applyToPrivate=false and no targetContacts set`);
+        continue;
+      }
 
       // Check schedule
-      if (!isWithinSchedule(rule)) continue;
+      if (!isWithinSchedule(rule)) {
+        console.log(`[Rule:${rule.id}] SKIP - outside schedule window`);
+        continue;
+      }
 
       // Check cooldown
-      if (senderPhone && rule.cooldownSeconds > 0 && !checkCooldown(rule.id, senderPhone, rule.cooldownSeconds)) continue;
+      if (senderPhone && rule.cooldownSeconds > 0 && !checkCooldown(rule.id, senderPhone, rule.cooldownSeconds)) {
+        console.log(`[Rule:${rule.id}] SKIP - cooldown active for ${senderPhone}`);
+        continue;
+      }
 
       // Check target contacts filter
-      if (rule.targetContacts && senderPhone) {
-        const allowed = rule.targetContacts.split(",").map(s => s.trim()).filter(Boolean);
-        if (allowed.length > 0 && !allowed.some(p => senderPhone.includes(p))) continue;
+      if (hasTargetContacts) {
+        if (!senderPhone) { console.log(`[Rule:${rule.id}] SKIP - targetContacts set but senderPhone unknown`); continue; }
+        const allowed = rule.targetContacts!.split(",").map(s => s.trim()).filter(Boolean);
+        if (allowed.length > 0 && !allowed.some(p => senderPhone.includes(p))) {
+          console.log(`[Rule:${rule.id}] SKIP - senderPhone ${senderPhone} not in targetContacts [${rule.targetContacts}]`);
+          continue;
+        }
       }
 
       // Check target groups filter
-      if (rule.targetGroups && isGroup && groupId) {
-        const allowedGroups = rule.targetGroups.split(",").map(s => s.trim()).filter(Boolean);
-        if (allowedGroups.length > 0 && !allowedGroups.some(g => groupId.includes(g))) continue;
+      if (hasTargetGroups) {
+        if (!isGroup) { console.log(`[Rule:${rule.id}] SKIP - targetGroups set but message is not from a group`); continue; }
+        if (!groupId) { console.log(`[Rule:${rule.id}] SKIP - targetGroups set but groupId not available in message`); continue; }
+        const allowedGroups = rule.targetGroups!.split(",").map(s => s.trim()).filter(Boolean);
+        const normalizedGroupId = groupId.replace(/@g\.us$/i, "");
+        const matched = allowedGroups.some(g => {
+          const normalizedG = g.replace(/@g\.us$/i, "");
+          return groupId === g || groupId.includes(g) || normalizedGroupId === normalizedG;
+        });
+        if (!matched) {
+          console.log(`[Rule:${rule.id}] SKIP - groupId "${groupId}" not in targetGroups [${rule.targetGroups}]`);
+          continue;
+        }
       }
 
       // Check message type filter
@@ -208,6 +243,7 @@ export async function processKeywordRules(
 
       // Check if message matches
       if (matchesRule(content, rule)) {
+        console.log(`[Rule:${rule.id}] ✅ MATCHED "${rule.name}" | action:${rule.action} | groupId:${groupId || "private"}`);
         // Set cooldown for this sender
         if (senderPhone) setCooldown(rule.id, senderPhone);
 
@@ -258,9 +294,12 @@ export async function processKeywordRules(
         }
 
         return { matched: true, rule, response, action: rule.action, replyDelay };
+      } else {
+        console.log(`[Rule:${rule.id}] NO MATCH - "${rule.name}" | matchType:${rule.matchType} | content:"${content.substring(0, 50)}"`);
       }
     }
 
+    console.log(`[KeywordEngine] ❌ No rules matched for: "${content.substring(0, 60)}" | isGroup:${isGroup} | groupId:${groupId || "none"}`);
     return { matched: false };
   } catch (error) {
     console.error("Keyword engine error:", error);

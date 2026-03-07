@@ -34,7 +34,7 @@ export default function LoginPage() {
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 mb-4">
             <Webhook className="w-8 h-8 text-primary" />
           </div>
-          <h1 className="text-3xl font-bold">NexusFlow</h1>
+          <h1 className="text-3xl font-bold">WMNBot</h1>
           <p className="text-muted-foreground mt-2">نظام إدارة الرسائل الذكي</p>
         </div>
 

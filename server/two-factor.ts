@@ -104,7 +104,7 @@ export function verifyTOTP(secret: string, token: string): boolean {
 /**
  * Generate QR code URL for authenticator apps
  */
-export function generateQRCodeURL(secret: string, username: string, issuer: string = "NexusFlow"): string {
+export function generateQRCodeURL(secret: string, username: string, issuer: string = "WMNBot"): string {
   const encodedIssuer = encodeURIComponent(issuer);
   const encodedUsername = encodeURIComponent(username);
   const uri = `otpauth://totp/${encodedIssuer}:${encodedUsername}?secret=${secret}&issuer=${encodedIssuer}&algorithm=SHA1&digits=${TOTP_DIGITS}&period=${TOTP_PERIOD}`;
