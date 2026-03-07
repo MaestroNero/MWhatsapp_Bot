@@ -89,4 +89,32 @@ router.post("/test", async (req: Request, res: Response) => {
   }
 });
 
+/**
+ * GET /api/telegram/stats
+ * Get Telegram bot statistics
+ */
+router.get("/stats", async (req: Request, res: Response) => {
+  try {
+    // Get message stats from database
+    const { storage } = await import("../storage");
+    const stats = await storage.getMessageStats();
+    
+    res.json({
+      messagesToday: stats.today || 0,
+      messagesTotal: stats.total || 0,
+      commandsUsed: 0, // TODO: Track command usage
+      lastActive: stats.lastActive || null,
+      successRate: stats.total ? Math.round((stats.success / stats.total) * 100) : 0,
+    });
+  } catch (error: any) {
+    console.error("[Telegram Routes] Stats error:", error);
+    res.status(500).json({ 
+      messagesToday: 0, 
+      messagesTotal: 0, 
+      commandsUsed: 0, 
+      lastActive: null 
+    });
+  }
+});
+
 export default router;

@@ -1574,6 +1574,27 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
+  // Get telegram bot stats
+  app.get("/api/settings/telegram/stats", authMiddleware("admin"), async (_req, res) => {
+    try {
+      const stats = await storage.getMessageStats();
+      res.json({
+        messagesToday: stats.today || 0,
+        messagesTotal: stats.total || 0,
+        commandsUsed: 0,
+        lastActive: stats.lastActive || null,
+        successRate: stats.total ? Math.round((stats.success / stats.total) * 100) : 0,
+      });
+    } catch (error: any) {
+      res.status(500).json({ 
+        messagesToday: 0, 
+        messagesTotal: 0, 
+        commandsUsed: 0, 
+        lastActive: null 
+      });
+    }
+  });
+
   app.get(api.settings.whatsapp.path, authMiddleware("admin"), async (_req, res) => {
     res.json(await storage.getWhatsAppSessions());
   });

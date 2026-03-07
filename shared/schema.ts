@@ -261,6 +261,20 @@ export const telegramConfig = mysqlTable("telegram_config", {
   forwardKeywords: text("forward_keywords"),
   forwardAllMessages: boolean("forward_all_messages").notNull().default(false),
   includeContactInfo: boolean("include_contact_info").notNull().default(true),
+  
+  // Advanced Features
+  customWelcomeMessage: text("custom_welcome_message"),
+  dailyReportEnabled: boolean("daily_report_enabled").notNull().default(false),
+  dailyReportTime: varchar("daily_report_time", { length: 10 }).default("09:00"),
+  weeklyReportEnabled: boolean("weekly_report_enabled").notNull().default(false),
+  enableInlineKeyboards: boolean("enable_inline_keyboards").notNull().default(true),
+  allowSendToWhatsapp: boolean("allow_send_to_whatsapp").notNull().default(true),
+  allowContactManagement: boolean("allow_contact_management").notNull().default(true),
+  allowBroadcast: boolean("allow_broadcast").notNull().default(true),
+  replySignature: varchar("reply_signature", { length: 100 }),
+  enableQuickReplies: boolean("enable_quick_replies").notNull().default(true),
+  enableAnalytics: boolean("enable_analytics").notNull().default(true),
+  
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
@@ -341,6 +355,45 @@ export const botSettings = mysqlTable("bot_settings", {
   replyDelay: int("reply_delay").notNull().default(1000),
   showTypingIndicator: boolean("show_typing_indicator").notNull().default(true),
   saveConversations: boolean("save_conversations").notNull().default(true),
+  
+  // Working Hours & Scheduling
+  workingHoursEnabled: boolean("working_hours_enabled").notNull().default(false),
+  workingHours: text("working_hours"), // JSON: {start: "09:00", end: "18:00", days: [1,2,3,4,5]}
+  timezone: varchar("timezone", { length: 50 }).notNull().default("Asia/Riyadh"),
+  outOfOfficeMessage: text("out_of_office_message"),
+  
+  // Rate Limiting
+  rateLimitEnabled: boolean("rate_limit_enabled").notNull().default(false),
+  maxRepliesPerHour: int("max_replies_per_hour").notNull().default(20),
+  maxRepliesPerDay: int("max_replies_per_day").notNull().default(100),
+  cooldownPeriod: int("cooldown_period").notNull().default(60), // seconds
+  
+  // VIP & Exclusions
+  vipNumbers: text("vip_numbers"), // JSON array of phone numbers
+  excludedNumbers: text("excluded_numbers"), // JSON array
+  bannedKeywords: text("banned_keywords"), // JSON array
+  
+  // Auto Messages
+  byeMessageEnabled: boolean("bye_message_enabled").notNull().default(false),
+  byeMessage: text("bye_message"),
+  waitingMessageEnabled: boolean("waiting_message_enabled").notNull().default(false),
+  waitingMessage: text("waiting_message"),
+  thankYouMessageEnabled: boolean("thank_you_message_enabled").notNull().default(false),
+  thankYouMessage: text("thank_you_message"),
+  
+  // Context & AI Settings
+  contextTracking: boolean("context_tracking").notNull().default(true),
+  conversationMemoryDays: int("conversation_memory_days").notNull().default(7),
+  usePersonalizedReplies: boolean("use_personalized_replies").notNull().default(true),
+  maxContextMessages: int("max_context_messages").notNull().default(10),
+  
+  // Admin Notifications
+  notifyOnKeywords: text("notify_on_keywords"), // JSON array
+  notifyEmail: varchar("notify_email", { length: 255 }),
+  notifyTelegram: varchar("notify_telegram", { length: 100 }),
+  dailyReportEnabled: boolean("daily_report_enabled").notNull().default(false),
+  dailyReportTime: varchar("daily_report_time", { length: 10 }).notNull().default("18:00"),
+  
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
@@ -574,6 +627,17 @@ export const updateTelegramConfigSchema = z.object({
   forwardKeywords: z.string().nullable().optional(),
   forwardAllMessages: z.boolean().optional(),
   includeContactInfo: z.boolean().optional(),
+  customWelcomeMessage: z.string().nullable().optional(),
+  dailyReportEnabled: z.boolean().optional(),
+  dailyReportTime: z.string().max(10).nullable().optional(),
+  weeklyReportEnabled: z.boolean().optional(),
+  enableInlineKeyboards: z.boolean().optional(),
+  allowSendToWhatsapp: z.boolean().optional(),
+  allowContactManagement: z.boolean().optional(),
+  allowBroadcast: z.boolean().optional(),
+  replySignature: z.string().max(100).nullable().optional(),
+  enableQuickReplies: z.boolean().optional(),
+  enableAnalytics: z.boolean().optional(),
 }).strict();
 
 export const updateBotSettingsSchema = z.object({
@@ -590,6 +654,44 @@ export const updateBotSettingsSchema = z.object({
   replyDelay: z.number().int().min(0).max(30000).optional(),
   showTypingIndicator: z.boolean().optional(),
   saveConversations: z.boolean().optional(),
+  
+  // Working Hours
+  workingHoursEnabled: z.boolean().optional(),
+  workingHours: z.string().nullable().optional(),
+  timezone: z.string().optional(),
+  outOfOfficeMessage: z.string().nullable().optional(),
+  
+  // Rate Limiting
+  rateLimitEnabled: z.boolean().optional(),
+  maxRepliesPerHour: z.number().int().min(1).max(1000).optional(),
+  maxRepliesPerDay: z.number().int().min(1).max(10000).optional(),
+  cooldownPeriod: z.number().int().min(0).max(3600).optional(),
+  
+  // VIP & Exclusions
+  vipNumbers: z.string().nullable().optional(),
+  excludedNumbers: z.string().nullable().optional(),
+  bannedKeywords: z.string().nullable().optional(),
+  
+  // Auto Messages
+  byeMessageEnabled: z.boolean().optional(),
+  byeMessage: z.string().nullable().optional(),
+  waitingMessageEnabled: z.boolean().optional(),
+  waitingMessage: z.string().nullable().optional(),
+  thankYouMessageEnabled: z.boolean().optional(),
+  thankYouMessage: z.string().nullable().optional(),
+  
+  // Context & AI
+  contextTracking: z.boolean().optional(),
+  conversationMemoryDays: z.number().int().min(1).max(365).optional(),
+  usePersonalizedReplies: z.boolean().optional(),
+  maxContextMessages: z.number().int().min(1).max(50).optional(),
+  
+  // Notifications
+  notifyOnKeywords: z.string().nullable().optional(),
+  notifyEmail: z.string().nullable().optional(),
+  notifyTelegram: z.string().nullable().optional(),
+  dailyReportEnabled: z.boolean().optional(),
+  dailyReportTime: z.string().optional(),
 }).strict();
 
 export const testRuleSchema = z.object({
