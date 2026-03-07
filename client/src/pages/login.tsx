@@ -86,7 +86,7 @@ export default function LoginPage() {
           </button>
 
           <p className="text-xs text-muted-foreground text-center">
-            الحساب الافتراضي: admin / admin123
+            نظام محمي - يرجى إدخال بيانات الدخول
           </p>
         </form>
       </div>

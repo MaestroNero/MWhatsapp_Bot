@@ -1,53 +1,103 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { type Server } from "http";
+import * as fs from "fs";
+import * as path from "path";
 import { storage, verifyPassword } from "./storage";
+import { authMiddleware, createSession, deleteSession, saveSessions } from "./auth";
 import { api } from "@shared/routes";
 import { z } from "zod";
+import {
+  insertUserSchema, insertContactSchema, insertGroupSchema,
+  insertKeywordRuleSchema, insertTemplateSchema, insertBlockedWordSchema,
+  updateUserSchema, updateContactSchema, blockContactSchema,
+  updateGroupSchema, updateKeywordRuleSchema, updateTemplateSchema,
+  updateBlockedWordSchema, updateAiConfigSchema, updateAntiSpamSchema,
+  updateAutoReplySchema, updateTelegramConfigSchema, updateBotSettingsSchema,
+  testRuleSchema, scheduleMessageSchema, scheduleBroadcastSchema, editJobSchema,
+  updateWorkflowSchema, updateProductSchema, updateOrderSchema,
+} from "@shared/schema";
 import OpenAI from "openai";
 import { processKeywordRules, checkBlockedWords, testMessage } from "./keyword-engine";
+import { whatsappService } from "./integrations/whatsapp";
+import { telegramBot } from "./integrations/telegram-bot";
+import { emitNewMessage, emitMessageStatus, emitStatsUpdate, emitNotification, emitDataChanged } from "./websocket";
+import { db } from "./db";
+import { contacts, messages, violations, telegramForwardLog, telegramConfig as telegramConfigTable } from "@shared/schema";
+import { gt, lt, and, eq } from "drizzle-orm";
+import cookieParser from "cookie-parser";
+import rateLimit from "express-rate-limit";
 
 // ========================
-// AI CLIENT
+// AI CLIENT - dynamic based on stored config
 // ========================
-const ai = new OpenAI({
-  apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
-  baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
+let ai: OpenAI = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY || "dummy",
+  baseURL: process.env.OPENAI_BASE_URL,
 });
 
-// ========================
-// SESSION AUTH (simple token-based)
-// ========================
-const sessions = new Map<string, { userId: number; role: string; username: string; expiresAt: number }>();
+// Provider base URLs
+const PROVIDER_URLS: Record<string, string> = {
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com/v1",
+  groq: "https://api.groq.com/openai/v1",
+  google: "https://generativelanguage.googleapis.com/v1beta/openai",
+  copilot: "https://api.githubcopilot.com",
+  deepseek: "https://api.deepseek.com/v1",
+  openrouter: "https://openrouter.ai/api/v1",
+  xai: "https://api.x.ai/v1",
+  together: "https://api.together.xyz/v1",
+  custom: "http://localhost:11434/v1",
+};
 
-function generateToken(): string {
-  return crypto.randomUUID() + "-" + Date.now().toString(36);
+async function getAiClient(): Promise<OpenAI> {
+  try {
+    const cfg = await storage.getAiConfig();
+    if (cfg.apiKey) {
+      const baseURL = cfg.baseUrl || PROVIDER_URLS[cfg.provider] || PROVIDER_URLS.openai;
+      return new OpenAI({ apiKey: cfg.apiKey, baseURL });
+    }
+  } catch {}
+  return ai;
 }
 
-function authMiddleware(requiredRole?: string) {
-  return async (req: Request, res: Response, next: NextFunction) => {
-    const token = req.headers.authorization?.replace("Bearer ", "") || req.cookies?.token;
-    if (!token) return res.status(401).json({ message: "غير مصرح - يرجى تسجيل الدخول" });
-
-    const session = sessions.get(token);
-    if (!session || session.expiresAt < Date.now()) {
-      sessions.delete(token);
-      return res.status(401).json({ message: "انتهت الجلسة - يرجى تسجيل الدخول مجدداً" });
+// Rebuild global AI client from config on startup
+(async () => {
+  try {
+    const cfg = await storage.getAiConfig();
+    if (cfg.apiKey) {
+      const baseURL = cfg.baseUrl || PROVIDER_URLS[cfg.provider] || PROVIDER_URLS.openai;
+      ai = new OpenAI({ apiKey: cfg.apiKey, baseURL });
+      console.log(`[AI] Config loaded: provider=${cfg.provider}, model=${cfg.model}`);
     }
+  } catch {}
+})();
 
-    if (requiredRole) {
-      const roleHierarchy: Record<string, number> = { super_admin: 4, admin: 3, moderator: 2, viewer: 1 };
-      if ((roleHierarchy[session.role] || 0) < (roleHierarchy[requiredRole] || 0)) {
-        return res.status(403).json({ message: "لا تملك صلاحية لهذا الإجراء" });
-      }
-    }
+// ========================
+// RATE LIMITERS
+// ========================
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 10, // max 10 login attempts per IP per window
+  message: { message: "محاولات كثيرة - يرجى المحاولة بعد 15 دقيقة" },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
-    (req as any).user = session;
-    next();
-  };
-}
+const webhookLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 120, // max 120 webhook calls per minute
+  message: { message: "Too many requests" },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
-import crypto from "crypto";
-import cookieParser from "cookie-parser";
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 200, // 200 requests per minute per IP
+  message: { message: "طلبات كثيرة - يرجى الانتظار" },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
 // ========================
 // REGISTER ALL ROUTES
@@ -56,13 +106,53 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // Cookie parser for auth tokens
   app.use(cookieParser());
 
+  // Apply general API rate limit
+  app.use("/api/", apiLimiter);
+
+  // ========================
+  // MEDIA SERVING ENDPOINT
+  // ========================
+  const MEDIA_DIR = path.resolve("./data/media");
+  app.get("/api/media/:filename", authMiddleware(), (req: Request, res: Response) => {
+    try {
+      const filename = req.params.filename;
+      // Security: prevent directory traversal
+      if (filename.includes("..") || filename.includes("/") || filename.includes("\\")) {
+        return res.status(400).json({ error: "Invalid filename" });
+      }
+      const filepath = path.join(MEDIA_DIR, filename);
+      if (!fs.existsSync(filepath)) {
+        return res.status(404).json({ error: "Media not found" });
+      }
+      // Determine content type from extension
+      const ext = path.extname(filename).toLowerCase();
+      const mimeMap: Record<string, string> = {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp",
+        ".mp4": "video/mp4", ".avi": "video/x-msvideo", ".mov": "video/quicktime", ".webm": "video/webm",
+        ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".opus": "audio/opus", ".m4a": "audio/mp4",
+        ".pdf": "application/pdf", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xls": "application/vnd.ms-excel", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".zip": "application/zip", ".rar": "application/x-rar-compressed",
+      };
+      const contentType = mimeMap[ext] || "application/octet-stream";
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      const stat = fs.statSync(filepath);
+      res.setHeader("Content-Length", stat.size);
+      fs.createReadStream(filepath).pipe(res);
+    } catch (err) {
+      console.error("[Media] Error serving file:", err);
+      res.status(500).json({ error: "Failed to serve media" });
+    }
+  });
+
   // Seed defaults on startup
   storage.seedDefaults().catch(console.error);
 
   // ======================
   // AUTH ROUTES
   // ======================
-  app.post(api.auth.login.path, async (req, res) => {
+  app.post(api.auth.login.path, loginLimiter, async (req, res) => {
     try {
       const { username, password } = api.auth.login.input.parse(req.body);
       const user = await storage.getUserByUsername(username);
@@ -80,12 +170,10 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       }
 
       await storage.recordLogin(user.id);
-      const token = generateToken();
-      sessions.set(token, {
+      const token = createSession({
         userId: user.id,
         role: user.role,
         username: user.username,
-        expiresAt: Date.now() + 24 * 60 * 60 * 1000, // 24 hours
       });
 
       await storage.createAuditLog({
@@ -96,7 +184,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         ipAddress: req.ip,
       });
 
-      res.cookie("token", token, { httpOnly: true, maxAge: 24 * 60 * 60 * 1000, sameSite: "lax" });
+      res.cookie("token", token, { httpOnly: true, maxAge: 7 * 24 * 60 * 60 * 1000, sameSite: "lax", path: "/", secure: process.env.NODE_ENV === "production" });
       const { password: _, ...safeUser } = user;
       res.json({ user: safeUser, token });
     } catch (err) {
@@ -107,7 +195,9 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.post(api.auth.logout.path, (req, res) => {
     const token = req.headers.authorization?.replace("Bearer ", "") || req.cookies?.token;
-    if (token) sessions.delete(token);
+    if (token) {
+      deleteSession(token);
+    }
     res.clearCookie("token");
     res.json({ message: "تم تسجيل الخروج" });
   });
@@ -131,26 +221,92 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.post(api.users.create.path, authMiddleware("super_admin"), async (req, res) => {
     try {
-      const user = await storage.createUser(req.body);
+      const data = insertUserSchema.parse(req.body);
+      const user = await storage.createUser(data);
       const { password: _, ...safe } = user;
       await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_user", target: `user:${user.id}`, details: `إنشاء مستخدم: ${user.username}` });
       res.json(safe);
     } catch (err: any) {
-      if (err?.code === "23505") return res.status(400).json({ message: "اسم المستخدم موجود مسبقاً" });
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      if (err?.code === "ER_DUP_ENTRY") return res.status(400).json({ message: "اسم المستخدم موجود مسبقاً" });
       res.status(500).json({ message: "خطأ في إنشاء المستخدم" });
     }
   });
 
   app.patch("/api/users/:id", authMiddleware("super_admin"), async (req, res) => {
-    const user = await storage.updateUser(Number(req.params.id), req.body);
-    if (!user) return res.status(404).json({ message: "المستخدم غير موجود" });
-    const { password: _, ...safe } = user;
-    res.json(safe);
+    try {
+      const data = updateUserSchema.parse(req.body);
+      const user = await storage.updateUser(Number(req.params.id), data);
+      if (!user) return res.status(404).json({ message: "المستخدم غير موجود" });
+      const { password: _, ...safe } = user;
+      res.json(safe);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث المستخدم" });
+    }
   });
 
   app.delete("/api/users/:id", authMiddleware("super_admin"), async (req, res) => {
     await storage.deleteUser(Number(req.params.id));
     res.json({ message: "تم حذف المستخدم" });
+  });
+
+  // ======================
+  // ANALYTICS ROUTES
+  // ======================
+  app.get("/api/analytics/overview", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const data = await storage.getAnalyticsOverview(period);
+    res.json(data);
+  });
+
+  app.get("/api/analytics/timeline", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const data = await storage.getAnalyticsTimeline(period);
+    res.json(data);
+  });
+
+  app.get("/api/analytics/heatmap", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const data = await storage.getAnalyticsHourlyHeatmap(period);
+    res.json(data);
+  });
+
+  app.get("/api/analytics/top-contacts", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const limit = Number(req.query.limit) || 10;
+    const data = await storage.getAnalyticsTopContacts(period, limit);
+    res.json(data);
+  });
+
+  app.get("/api/analytics/previous-period", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const data = await storage.getAnalyticsPreviousPeriod(period);
+    res.json(data);
+  });
+
+  app.get("/api/analytics/media-stats", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const data = await storage.getAnalyticsMediaStats(period);
+    res.json(data);
+  });
+
+  app.get("/api/analytics/export", authMiddleware(), async (req, res) => {
+    const period = (req.query.period as string) || "7d";
+    const rows = await storage.getAnalyticsExport(period);
+    
+    // Build CSV
+    const header = "ID,الاسم,الهاتف,المنصة,المحتوى,الاتجاه,مجموعة,اسم المجموعة,الحالة,رد AI,التاريخ";
+    const csvRows = rows.map((r: any) => {
+      const content = String(r.content || "").replace(/"/g, '""').replace(/\n/g, " ");
+      const aiResp = String(r.aiResponse || "").replace(/"/g, '""').replace(/\n/g, " ");
+      return `${r.id},"${r.senderName || ""}","${r.senderPhone || ""}","${r.platform}","${content}","${r.direction}","${r.isGroup ? "نعم" : "لا"}","${r.groupName || ""}","${r.status}","${aiResp}","${r.createdAt}"`;
+    });
+    
+    const csv = "\uFEFF" + header + "\n" + csvRows.join("\n"); // BOM for Arabic support in Excel
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename=analytics-${period}-${new Date().toISOString().split("T")[0]}.csv`);
+    res.send(csv);
   });
 
   // ======================
@@ -179,15 +335,35 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json(msg);
   });
 
+  // Edit message content
+  app.patch("/api/messages/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const msg = await storage.getMessage(id);
+      if (!msg) return res.status(404).json({ message: "الرسالة غير موجودة" });
+      const { content } = req.body;
+      if (!content || typeof content !== "string" || content.trim().length === 0) {
+        return res.status(400).json({ message: "محتوى الرسالة مطلوب" });
+      }
+      await storage.updateMessage(id, { content: content.trim() });
+      const updated = await storage.getMessage(id);
+      emitDataChanged("messages");
+      res.json(updated);
+    } catch (error) {
+      res.status(500).json({ message: "فشل تعديل الرسالة" });
+    }
+  });
+
   app.delete("/api/messages/:id", authMiddleware("admin"), async (req, res) => {
     await storage.deleteMessage(Number(req.params.id));
+    emitDataChanged("messages");
     res.json({ message: "تم حذف الرسالة" });
   });
 
   // ======================
-  // WEBHOOK (public endpoint - no auth)
+  // WEBHOOK (public endpoint - rate limited)
   // ======================
-  app.post(api.webhook.receive.path, async (req, res) => {
+  app.post(api.webhook.receive.path, webhookLimiter, async (req, res) => {
     try {
       const input = api.webhook.receive.input.parse(req.body);
       const senderPhone = input.sender.phone || input.sender.id;
@@ -198,6 +374,11 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         // Check if block expired
         if (contact.blockExpiresAt && contact.blockExpiresAt < new Date()) {
           await storage.unblockContact(contact.id);
+          // Real WhatsApp unblock
+          if (contact.platform === "whatsapp" && contact.phone) {
+            await whatsappService.unblockContact(contact.phone);
+            whatsappService.cancelAutoUnblock(contact.phone);
+          }
         } else {
           return res.status(200).json({ status: "blocked", data: { message_id: input.message.id } });
         }
@@ -215,14 +396,52 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       // 3. Check blocked words
       const blockedCheck = await checkBlockedWords(input.message.content);
       if (blockedCheck.blocked) {
+        // Get anti-spam config for dynamic thresholds
+        const spamConfig = await storage.getAntiSpamConfig();
+        const warningsThreshold = spamConfig.warningsBeforeBlock || 3;
+        const blockDurationSec = spamConfig.blockDuration || 3600;
+        const blockDelay = ((spamConfig as any).blockDelaySeconds ?? 5) * 1000;
+        const shouldNotify = (spamConfig as any).sendBlockNotification !== false;
+        const customBlockMsg = (spamConfig as any).blockNotificationMessage || null;
+        
         // Auto-create or update contact, log violation
         const existingContact = contact || await storage.getContactByPhone(senderPhone);
         if (existingContact) {
           const newWarnings = (existingContact.warnings || 0) + 1;
           await storage.updateContact(existingContact.id, { warnings: newWarnings } as any);
-          // Auto block after 3 warnings for high severity
-          if (blockedCheck.severity === "high" || newWarnings >= 3) {
-            await storage.blockContact(existingContact.id, `كلمة محظورة: ${blockedCheck.word}`, 3600);
+          // Auto block based on config thresholds
+          if (blockedCheck.severity === "high" || newWarnings >= warningsThreshold) {
+            await storage.blockContact(existingContact.id, `كلمة محظورة: ${blockedCheck.word}`, blockDurationSec);
+            // Delayed real WhatsApp block: send notification first, then block after configured delay
+            if (existingContact.platform === "whatsapp" && existingContact.phone) {
+              const blockPhone = existingContact.phone;
+              const blockDur = blockDurationSec;
+              const durationText = blockDur === 0 ? "دائم" : blockDur >= 86400 ? `${Math.floor(blockDur / 86400)} يوم` : blockDur >= 3600 ? `${Math.floor(blockDur / 3600)} ساعة` : `${Math.ceil(blockDur / 60)} دقيقة`;
+              // Send block notification BEFORE blocking (if enabled)
+              if (shouldNotify) {
+                try {
+                  const notifMsg = customBlockMsg
+                    ? customBlockMsg.replace('{duration}', durationText).replace('{reason}', `كلمة محظورة (${blockedCheck.word})`)
+                    : `🚫 تم حظرك لمدة ${durationText} بسبب مخالفة السياسة.\nالسبب: كلمة محظورة (${blockedCheck.word})\n\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+                  await whatsappService.sendMessage({ to: blockPhone, message: notifMsg });
+                } catch (e) { /* silent */ }
+              }
+              // Delay then apply real block
+              setTimeout(async () => {
+                try {
+                  console.log(`[WhatsApp] ⏰ Delayed block timer fired for ${blockPhone} (keyword match), applying real block...`);
+                  const blockResult = await whatsappService.blockContact(blockPhone);
+                  console.log(`[WhatsApp] 🔒 Delayed block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${blockPhone}`);
+                  if (blockDur > 0) {
+                    whatsappService.scheduleAutoUnblock(blockPhone, blockDur, async (phone: string) => {
+                      const c = await storage.getContactByPhone(phone);
+                      if (c) await storage.unblockContact(c.id);
+                      emitDataChanged("contacts", "updated");
+                    });
+                  }
+                } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+              }, blockDelay);
+            }
           }
         }
 
@@ -238,7 +457,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         });
 
         // Save message as blocked
-        await storage.createMessage({
+        const blockedMsg = await storage.createMessage({
           messageId: input.message.id,
           webhookId: input.webhook_id,
           senderName: input.sender.name,
@@ -251,6 +470,21 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           responseMethod: "blocked_word",
         });
 
+        emitNewMessage({
+          id: blockedMsg?.id || input.message.id,
+          messageId: input.message.id,
+          senderName: input.sender.name,
+          senderPhone,
+          content: input.message.content,
+          platform: input.sender.platform,
+          isGroup,
+          groupName: input.group?.name,
+          status: "blocked",
+          responseMethod: "blocked_word",
+          createdAt: new Date().toISOString(),
+        });
+        try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
+
         return res.status(200).json({ status: "blocked_word", data: { message_id: input.message.id } });
       }
 
@@ -258,25 +492,23 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       if (!contact) {
         await storage.createContact({
           phone: senderPhone,
-          name: input.sender.name || null,
+          name: isGroup ? (input.group?.name || input.sender.name || null) : (input.sender.name || null),
           platform: input.sender.platform,
           totalMessages: 1,
           lastMessageAt: new Date() as any,
         });
       } else {
-        await storage.updateContact(contact.id, {
-          totalMessages: (contact.totalMessages || 0) + 1,
-          lastMessageAt: new Date(),
-          name: input.sender.name || contact.name,
-        } as any);
+        await storage.incrementContactMessages(contact.id, {
+          name: isGroup ? (input.group?.name || contact.name) : (input.sender.name || contact.name),
+        });
       }
 
       // 5. Process keyword rules
-      const keywordResult = await processKeywordRules(input.message.content, isGroup, input.sender.platform);
+      const keywordResult = await processKeywordRules(input.message.content, isGroup, input.sender.platform, senderPhone, input.message.type, input.group?.id);
 
       if (keywordResult.matched) {
         if (keywordResult.action === "ignore") {
-          await storage.createMessage({
+          const ignoredMsg = await storage.createMessage({
             messageId: input.message.id,
             webhookId: input.webhook_id,
             senderName: input.sender.name,
@@ -289,16 +521,74 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             responseMethod: "keyword_ignore",
             matchedRuleId: keywordResult.rule?.id,
           });
+          emitNewMessage({
+            id: ignoredMsg?.id || input.message.id,
+            messageId: input.message.id,
+            senderName: input.sender.name,
+            senderPhone,
+            content: input.message.content,
+            platform: input.sender.platform,
+            isGroup,
+            status: "ignored",
+            responseMethod: "keyword_ignore",
+            createdAt: new Date().toISOString(),
+          });
+          try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
           return res.status(200).json({ status: "ignored" });
         }
 
         if (keywordResult.action === "block") {
           const existingContact = await storage.getContactByPhone(senderPhone);
-          if (existingContact) await storage.blockContact(existingContact.id, "Auto-blocked by rule");
+          if (existingContact) {
+            const spamCfg = await storage.getAntiSpamConfig();
+            const dur = spamCfg.blockDuration || 3600;
+            const kwBlockDelay = ((spamCfg as any).blockDelaySeconds ?? 5) * 1000;
+            const kwShouldNotify = (spamCfg as any).sendBlockNotification !== false;
+            const kwCustomBlockMsg = (spamCfg as any).blockNotificationMessage || null;
+            await storage.blockContact(existingContact.id, "Auto-blocked by rule", dur);
+            // Real WhatsApp block with delay + schedule auto-unblock
+            if (existingContact.platform === "whatsapp" && existingContact.phone) {
+              const kwBlockPhone = existingContact.phone;
+              const durationText = dur === 0 ? "دائم" : dur >= 86400 ? `${Math.floor(dur / 86400)} يوم` : dur >= 3600 ? `${Math.floor(dur / 3600)} ساعة` : `${Math.ceil(dur / 60)} دقيقة`;
+              if (kwShouldNotify) {
+                try {
+                  const notifMsg = kwCustomBlockMsg
+                    ? kwCustomBlockMsg.replace('{duration}', durationText).replace('{reason}', `قاعدة: ${keywordResult.rule?.name || 'auto'}`)
+                    : `🚫 تم حظرك لمدة ${durationText} بسبب مخالفة القواعد.\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+                  await whatsappService.sendMessage({ to: kwBlockPhone, message: notifMsg });
+                } catch (e) { /* silent */ }
+              }
+              setTimeout(async () => {
+                try {
+                  console.log(`[WhatsApp] ⏰ Delayed block timer fired for ${kwBlockPhone} (keyword rule), applying real block...`);
+                  const blockResult = await whatsappService.blockContact(kwBlockPhone);
+                  console.log(`[WhatsApp] 🔒 Delayed block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${kwBlockPhone} (keyword rule)`);
+                  if (dur > 0) {
+                    whatsappService.scheduleAutoUnblock(kwBlockPhone, dur, async (phone: string) => {
+                      const c = await storage.getContactByPhone(phone);
+                      if (c) await storage.unblockContact(c.id);
+                      emitDataChanged("contacts", "updated");
+                    });
+                  }
+                } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+              }, kwBlockDelay);
+            }
+          }
           return res.status(200).json({ status: "blocked" });
         }
 
         if (keywordResult.response && keywordResult.action !== "forward_ai") {
+          // Replace template variables before saving/sending
+          let finalResponse = keywordResult.response;
+          const contactName = input.sender.name || senderPhone;
+          finalResponse = finalResponse
+            .replace(/\{\{name\}\}/gi, contactName)
+            .replace(/\{\{phone\}\}/gi, senderPhone)
+            .replace(/\{\{platform\}\}/gi, input.sender.platform || "unknown")
+            .replace(/\{\{group\}\}/gi, input.group?.name || "")
+            .replace(/\{\{date\}\}/gi, new Date().toLocaleDateString("ar-SA"))
+            .replace(/\{\{time\}\}/gi, new Date().toLocaleTimeString("ar-SA"));
+
           // Template or text reply
           const msg = await storage.createMessage({
             messageId: input.message.id,
@@ -308,16 +598,31 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             senderPlatform: input.sender.platform,
             content: input.message.content,
             status: "success",
-            aiResponse: keywordResult.response,
+            aiResponse: finalResponse,
             isGroup,
             groupName: input.group?.name,
             responseMethod: keywordResult.action === "reply_template" ? "template" : "keyword",
             matchedRuleId: keywordResult.rule?.id,
           });
 
+          emitNewMessage({
+            id: msg?.id || input.message.id,
+            messageId: input.message.id,
+            senderName: input.sender.name,
+            senderPhone,
+            content: input.message.content,
+            platform: input.sender.platform,
+            isGroup,
+            aiResponse: finalResponse,
+            status: "success",
+            responseMethod: keywordResult.action === "reply_template" ? "template" : "keyword",
+            createdAt: new Date().toISOString(),
+          });
+          try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
+
           return res.status(200).json({
             status: "success",
-            data: { message_id: msg.messageId, response: { content: keywordResult.response } },
+            data: { message_id: msg.messageId, response: { content: finalResponse } },
           });
         }
       }
@@ -337,6 +642,20 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         matchedRuleId: keywordResult.rule?.id,
       });
 
+      emitNewMessage({
+        id: msg?.id || input.message.id,
+        messageId: input.message.id,
+        senderName: input.sender.name,
+        senderPhone,
+        content: input.message.content,
+        platform: input.sender.platform,
+        isGroup,
+        status: "processing",
+        responseMethod: "ai",
+        createdAt: new Date().toISOString(),
+      });
+      try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
+
       res.status(200).json({ status: "processing", data: { message_id: msg.messageId } });
 
       // 7. Process AI asynchronously
@@ -355,7 +674,8 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             if (grp?.customPrompt) systemPrompt = grp.customPrompt;
           }
 
-          const response = await ai.chat.completions.create({
+          const aiClient = await getAiClient();
+          const response = await aiClient.chat.completions.create({
             model: aiCfg.model,
             temperature: parseFloat(aiCfg.temperature),
             max_tokens: aiCfg.maxTokens,
@@ -367,17 +687,21 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
           const aiText = response.choices[0]?.message.content || aiCfg.fallbackResponse;
           await storage.updateMessage(msg.id, { status: "success", aiResponse: aiText });
+          emitMessageStatus(msg.messageId, "success");
+          try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
         } catch (error) {
           console.error("AI processing error:", error);
           const aiCfg = await storage.getAiConfig();
           await storage.updateMessage(msg.id, { status: "error", aiResponse: aiCfg.fallbackResponse });
+          emitMessageStatus(msg.messageId, "error");
+          try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
         }
       })();
     } catch (err) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.errors[0].message, field: err.errors[0].path.join(".") });
       }
-      if ((err as any).code === "23505") {
+      if ((err as any).code === "ER_DUP_ENTRY") {
         return res.status(400).json({ message: "تم معالجة هذا الـ Message ID مسبقاً" });
       }
       return res.status(500).json({ message: "خطأ داخلي في الخادم" });
@@ -405,39 +729,216 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.post(api.contacts.create.path, authMiddleware("moderator"), async (req, res) => {
     try {
-      const c = await storage.createContact(req.body);
+      const data = insertContactSchema.parse(req.body);
+      const c = await storage.createContact(data);
+      emitDataChanged("contacts", "created");
       res.json(c);
     } catch (err: any) {
-      if (err?.code === "23505") return res.status(400).json({ message: "رقم الهاتف موجود مسبقاً" });
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      if (err?.code === "ER_DUP_ENTRY") return res.status(400).json({ message: "رقم الهاتف موجود مسبقاً" });
       res.status(500).json({ message: "خطأ في إنشاء جهة الاتصال" });
     }
   });
 
   app.patch("/api/contacts/:id", authMiddleware("moderator"), async (req, res) => {
-    const c = await storage.updateContact(Number(req.params.id), req.body);
-    if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
-    res.json(c);
+    try {
+      const data = updateContactSchema.parse(req.body);
+      const contactId = Number(req.params.id);
+      
+      // Get old contact first to check if name changed
+      const oldContact = await storage.getContact(contactId);
+      if (!oldContact) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+      
+      const c = await storage.updateContact(contactId, data);
+      if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+      
+      // If name changed, propagate to all related records
+      if (data.name && data.name !== oldContact.name && oldContact.phone) {
+        const phone = oldContact.phone;
+        const newName = data.name;
+        try {
+          // Update sender_name in messages table
+          await db.update(messages)
+            .set({ senderName: newName })
+            .where(eq(messages.senderPhone, phone));
+          
+          // Update contact_name in violations table
+          await db.update(violations)
+            .set({ contactName: newName })
+            .where(eq(violations.contactPhone, phone));
+          
+          // Update sender_name in telegram_forward_log table
+          await db.update(telegramForwardLog)
+            .set({ senderName: newName })
+            .where(eq(telegramForwardLog.senderPhone, phone));
+          
+          console.log(`[Contacts] Name propagated: "${oldContact.name}" → "${newName}" for ${phone} (messages + violations + telegram logs)`);
+        } catch (propagateErr) {
+          console.error(`[Contacts] Name propagation error:`, propagateErr);
+          // Don't fail the main request — contact was already updated
+        }
+      }
+      
+      emitDataChanged("contacts", "updated");
+      res.json(c);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث جهة الاتصال" });
+    }
   });
 
   app.delete("/api/contacts/:id", authMiddleware("admin"), async (req, res) => {
     await storage.deleteContact(Number(req.params.id));
     await storage.createAuditLog({ userId: (req as any).user.userId, action: "delete_contact", target: `contact:${req.params.id}` });
+    emitDataChanged("contacts", "deleted");
     res.json({ message: "تم حذف جهة الاتصال" });
   });
 
   app.post("/api/contacts/:id/block", authMiddleware("moderator"), async (req, res) => {
-    const { reason, duration } = req.body;
-    const c = await storage.blockContact(Number(req.params.id), reason, duration);
-    if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
-    await storage.createAuditLog({ userId: (req as any).user.userId, action: "block_contact", target: `contact:${req.params.id}`, details: reason });
-    res.json(c);
+    try {
+      const { reason, duration } = blockContactSchema.parse(req.body);
+      const c = await storage.blockContact(Number(req.params.id), reason, duration);
+      if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+      // Delayed real WhatsApp block: send notification first, wait configured delay, then block
+      if (c.phone && c.platform === "whatsapp") {
+        const spamConfig = await storage.getAntiSpamConfig();
+        const blockDelay = ((spamConfig as any).blockDelaySeconds ?? 5) * 1000;
+        const shouldNotify = (spamConfig as any).sendBlockNotification !== false;
+        const customBlockMsg = (spamConfig as any).blockNotificationMessage || null;
+        const blockPhone = c.phone;
+        const blockDur = duration || 0;
+        const durationText = blockDur === 0 ? "دائم" : blockDur >= 86400 ? `${Math.floor(blockDur / 86400)} يوم` : blockDur >= 3600 ? `${Math.floor(blockDur / 3600)} ساعة` : `${Math.ceil(blockDur / 60)} دقيقة`;
+        // Send block notification BEFORE blocking (if enabled)
+        if (shouldNotify) {
+          try {
+            const notifMsg = customBlockMsg
+              ? customBlockMsg.replace('{duration}', durationText).replace('{reason}', reason || 'مخالفة السياسة')
+              : `🚫 تم حظرك لمدة ${durationText}.\nالسبب: ${reason || 'مخالفة السياسة'}\n\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+            await whatsappService.sendMessage({ to: blockPhone, message: notifMsg });
+          } catch (e) { /* silent */ }
+        }
+        // Delay then apply real block
+        setTimeout(async () => {
+          try {
+            console.log(`[WhatsApp] ⏰ Delayed manual block timer fired for ${blockPhone}, applying real block...`);
+            const blockResult = await whatsappService.blockContact(blockPhone);
+            console.log(`[WhatsApp] 🔒 Delayed manual block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${blockPhone}`);
+            if (blockDur > 0) {
+              whatsappService.scheduleAutoUnblock(blockPhone, blockDur, async (phone: string) => {
+                const contact = await storage.getContactByPhone(phone);
+                if (contact) await storage.unblockContact(contact.id);
+                emitDataChanged("contacts", "updated");
+              });
+            }
+          } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+        }, blockDelay);
+      }
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "block_contact", target: `contact:${req.params.id}`, details: reason });
+      emitDataChanged("contacts", "updated");
+      res.json(c);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في حظر جهة الاتصال" });
+    }
   });
 
   app.post("/api/contacts/:id/unblock", authMiddleware("moderator"), async (req, res) => {
     const c = await storage.unblockContact(Number(req.params.id));
     if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+    // Real WhatsApp unblock
+    if (c.phone && c.platform === "whatsapp") {
+      await whatsappService.unblockContact(c.phone);
+      whatsappService.cancelAutoUnblock(c.phone);
+    }
     await storage.createAuditLog({ userId: (req as any).user.userId, action: "unblock_contact", target: `contact:${req.params.id}` });
+    emitDataChanged("contacts", "updated");
     res.json(c);
+  });
+
+  // ======================
+  // PENALTIES MANAGEMENT (Security Page)
+  // ======================
+  
+  // Get all penalized contacts (blocked or with warnings > 0)
+  app.get("/api/penalties/contacts", authMiddleware(), async (_req, res) => {
+    try {
+      const allContacts = await storage.getContacts();
+      const penalized = allContacts.filter((c: any) => c.isBlocked || (c.warnings && c.warnings > 0));
+      res.json(penalized);
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في جلب العقوبات" });
+    }
+  });
+
+  // Reset warnings for a contact  
+  app.post("/api/contacts/:id/reset-warnings", authMiddleware("moderator"), async (req, res) => {
+    try {
+      const c = await storage.updateContact(Number(req.params.id), { warnings: 0 } as any);
+      if (!c) return res.status(404).json({ message: "جهة الاتصال غير موجودة" });
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "reset_warnings", target: `contact:${req.params.id}` });
+      emitDataChanged("contacts", "updated");
+      res.json(c);
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في إعادة تعيين التحذيرات" });
+    }
+  });
+
+  // Bulk reset all warnings
+  app.post("/api/penalties/reset-all-warnings", authMiddleware("admin"), async (_req, res) => {
+    try {
+      await db.update(contacts).set({ warnings: 0, updatedAt: new Date() }).where(gt(contacts.warnings, 0));
+      await storage.createAuditLog({ userId: (_req as any).user.userId, action: "reset_all_warnings", target: "all" });
+      emitDataChanged("contacts", "updated");
+      res.json({ message: "تم إعادة تعيين جميع التحذيرات" });
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في إعادة تعيين التحذيرات" });
+    }
+  });
+
+  // Bulk unblock all contacts
+  app.post("/api/penalties/unblock-all", authMiddleware("admin"), async (_req, res) => {
+    try {
+      const blockedContacts = await storage.getContacts({ isBlocked: true });
+      let count = 0;
+      for (const c of blockedContacts) {
+        await storage.unblockContact(c.id);
+        if (c.phone && c.platform === "whatsapp") {
+          try {
+            await whatsappService.unblockContact(c.phone);
+            whatsappService.cancelAutoUnblock(c.phone);
+          } catch (e) { /* silent */ }
+        }
+        count++;
+      }
+      await storage.createAuditLog({ userId: (_req as any).user.userId, action: "unblock_all", target: `${count} contacts` });
+      emitDataChanged("contacts", "updated");
+      res.json({ message: `تم فك حظر ${count} جهة اتصال`, count });
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في فك الحظر الجماعي" });
+    }
+  });
+
+  // Auto-clear expired warnings (called periodically or on demand)
+  app.post("/api/penalties/clear-expired-warnings", authMiddleware("admin"), async (_req, res) => {
+    try {
+      const spamConfig = await storage.getAntiSpamConfig();
+      const expiryDays = (spamConfig as any).warningExpiryDays ?? 7;
+      if (expiryDays <= 0) return res.json({ message: "تنظيف التحذيرات معطل", cleared: 0 });
+      const cutoffDate = new Date(Date.now() - expiryDays * 24 * 60 * 60 * 1000);
+      // Reset warnings for contacts whose last warning was before the cutoff
+      // We use updatedAt as a proxy for last warning time
+      const result = await db.update(contacts)
+        .set({ warnings: 0, updatedAt: new Date() })
+        .where(and(
+          gt(contacts.warnings, 0),
+          eq(contacts.isBlocked, false),
+          lt(contacts.updatedAt, cutoffDate)
+        ));
+      emitDataChanged("contacts", "updated");
+      res.json({ message: "تم تنظيف التحذيرات المنتهية", cleared: (result as any)[0]?.affectedRows || 0 });
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في تنظيف التحذيرات" });
+    }
   });
 
   // ======================
@@ -455,18 +956,26 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.post(api.groups.create.path, authMiddleware("admin"), async (req, res) => {
     try {
-      const g = await storage.createGroup(req.body);
+      const data = insertGroupSchema.parse(req.body);
+      const g = await storage.createGroup(data);
       res.json(g);
     } catch (err: any) {
-      if (err?.code === "23505") return res.status(400).json({ message: "المجموعة موجودة مسبقاً" });
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      if (err?.code === "ER_DUP_ENTRY") return res.status(400).json({ message: "المجموعة موجودة مسبقاً" });
       res.status(500).json({ message: "خطأ في إنشاء المجموعة" });
     }
   });
 
   app.patch("/api/groups/:id", authMiddleware("admin"), async (req, res) => {
-    const g = await storage.updateGroup(Number(req.params.id), req.body);
-    if (!g) return res.status(404).json({ message: "المجموعة غير موجودة" });
-    res.json(g);
+    try {
+      const data = updateGroupSchema.parse(req.body);
+      const g = await storage.updateGroup(Number(req.params.id), data);
+      if (!g) return res.status(404).json({ message: "المجموعة غير موجودة" });
+      res.json(g);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث المجموعة" });
+    }
   });
 
   app.delete("/api/groups/:id", authMiddleware("admin"), async (req, res) => {
@@ -488,27 +997,95 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.post(api.rules.create.path, authMiddleware("admin"), async (req, res) => {
-    const r = await storage.createKeywordRule(req.body);
-    await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_rule", target: `rule:${r.id}`, details: `قاعدة جديدة: ${r.name}` });
-    res.json(r);
+    try {
+      const data = insertKeywordRuleSchema.parse(req.body);
+      const r = await storage.createKeywordRule(data);
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_rule", target: `rule:${r.id}`, details: `قاعدة جديدة: ${r.name}` });
+      emitDataChanged("rules", "created");
+      res.json(r);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في إنشاء القاعدة" });
+    }
   });
 
   app.patch("/api/rules/:id", authMiddleware("admin"), async (req, res) => {
-    const r = await storage.updateKeywordRule(Number(req.params.id), req.body);
-    if (!r) return res.status(404).json({ message: "القاعدة غير موجودة" });
-    res.json(r);
+    try {
+      const data = updateKeywordRuleSchema.parse(req.body);
+      const r = await storage.updateKeywordRule(Number(req.params.id), data);
+      if (!r) return res.status(404).json({ message: "القاعدة غير موجودة" });
+      emitDataChanged("rules", "updated");
+      res.json(r);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث القاعدة" });
+    }
   });
 
   app.delete("/api/rules/:id", authMiddleware("admin"), async (req, res) => {
     await storage.deleteKeywordRule(Number(req.params.id));
     await storage.createAuditLog({ userId: (req as any).user.userId, action: "delete_rule", target: `rule:${req.params.id}` });
+    emitDataChanged("rules", "deleted");
     res.json({ message: "تم حذف القاعدة" });
   });
 
+  // Reset hit count for a rule
+  app.post("/api/rules/:id/reset-hits", authMiddleware("admin"), async (req, res) => {
+    await storage.resetRuleHitCount(Number(req.params.id));
+    emitDataChanged("rules", "updated");
+    res.json({ message: "تم إعادة تعيين العداد" });
+  });
+
+  // Clone a rule
+  app.post("/api/rules/:id/clone", authMiddleware("admin"), async (req, res) => {
+    try {
+      const original = await storage.getKeywordRule(Number(req.params.id));
+      if (!original) return res.status(404).json({ message: "القاعدة غير موجودة" });
+      const { id, createdAt, updatedAt, hitCount, ...cloneData } = original as any;
+      cloneData.name = `${original.name} (نسخة)`;
+      const cloned = await storage.createKeywordRule(cloneData);
+      emitDataChanged("rules", "created");
+      res.json(cloned);
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في نسخ القاعدة" });
+    }
+  });
+
+  // Export all rules as JSON
+  app.get("/api/rules/export/all", authMiddleware("admin"), async (_req, res) => {
+    const allRules = await storage.getKeywordRules();
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Content-Disposition", "attachment; filename=rules-export.json");
+    res.json(allRules);
+  });
+
+  // Import rules from JSON
+  app.post("/api/rules/import", authMiddleware("admin"), async (req, res) => {
+    try {
+      const rules = req.body;
+      if (!Array.isArray(rules)) return res.status(400).json({ message: "البيانات يجب أن تكون مصفوفة" });
+      let imported = 0;
+      for (const rule of rules) {
+        const { id, createdAt, updatedAt, hitCount, ...ruleData } = rule;
+        await storage.createKeywordRule(ruleData);
+        imported++;
+      }
+      emitDataChanged("rules", "created");
+      res.json({ message: `تم استيراد ${imported} قاعدة`, count: imported });
+    } catch (err) {
+      res.status(500).json({ message: "خطأ في استيراد القواعد" });
+    }
+  });
+
   app.post(api.rules.test.path, authMiddleware(), async (req, res) => {
-    const { content, isGroup, platform } = req.body;
-    const result = await testMessage(content, isGroup || false, platform || "whatsapp");
-    res.json(result);
+    try {
+      const { content, isGroup, platform } = testRuleSchema.parse(req.body);
+      const result = await testMessage(content, isGroup, platform);
+      res.json(result);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في اختبار القاعدة" });
+    }
   });
 
   // ======================
@@ -526,23 +1103,101 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.post(api.templates.create.path, authMiddleware("admin"), async (req, res) => {
     try {
-      const t = await storage.createTemplate(req.body);
+      const data = insertTemplateSchema.parse(req.body);
+      const t = await storage.createTemplate(data);
+      emitDataChanged("templates", "created");
       res.json(t);
     } catch (err: any) {
-      if (err?.code === "23505") return res.status(400).json({ message: "اسم القالب موجود مسبقاً" });
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      if (err?.code === "ER_DUP_ENTRY") return res.status(400).json({ message: "اسم القالب موجود مسبقاً" });
       res.status(500).json({ message: "خطأ في إنشاء القالب" });
     }
   });
 
   app.patch("/api/templates/:id", authMiddleware("admin"), async (req, res) => {
-    const t = await storage.updateTemplate(Number(req.params.id), req.body);
-    if (!t) return res.status(404).json({ message: "القالب غير موجود" });
-    res.json(t);
+    try {
+      const data = updateTemplateSchema.parse(req.body);
+      const t = await storage.updateTemplate(Number(req.params.id), data);
+      if (!t) return res.status(404).json({ message: "القالب غير موجود" });
+      emitDataChanged("templates", "updated");
+      res.json(t);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث القالب" });
+    }
   });
 
   app.delete("/api/templates/:id", authMiddleware("admin"), async (req, res) => {
     await storage.deleteTemplate(Number(req.params.id));
+    emitDataChanged("templates", "deleted");
     res.json({ message: "تم حذف القالب" });
+  });
+
+  // Clone template
+  app.post("/api/templates/:id/clone", authMiddleware("admin"), async (req, res) => {
+    try {
+      const cloned = await storage.cloneTemplate(Number(req.params.id));
+      if (!cloned) return res.status(404).json({ message: "القالب غير موجود" });
+      emitDataChanged("templates", "created");
+      res.json(cloned);
+    } catch (err: any) {
+      if (err?.code === "ER_DUP_ENTRY") return res.status(400).json({ message: "اسم القالب المنسوخ موجود مسبقاً" });
+      res.status(500).json({ message: "خطأ في نسخ القالب" });
+    }
+  });
+
+  // Reset usage count
+  app.post("/api/templates/:id/reset-usage", authMiddleware("admin"), async (req, res) => {
+    await storage.resetTemplateUsage(Number(req.params.id));
+    emitDataChanged("templates", "updated");
+    res.json({ message: "تم إعادة تعيين عداد الاستخدام" });
+  });
+
+  // Export templates as JSON
+  app.get("/api/templates/export", authMiddleware("admin"), async (_req, res) => {
+    const all = await storage.getTemplates();
+    const exportData = all.map(({ id, usageCount, createdAt, updatedAt, ...rest }: any) => rest);
+    res.setHeader("Content-Disposition", "attachment; filename=templates-export.json");
+    res.json(exportData);
+  });
+
+  // Import templates from JSON
+  app.post("/api/templates/import", authMiddleware("admin"), async (req, res) => {
+    try {
+      const items = req.body;
+      if (!Array.isArray(items)) return res.status(400).json({ message: "يجب إرسال مصفوفة من القوالب" });
+      let imported = 0, skipped = 0;
+      for (const item of items) {
+        try {
+          const data = insertTemplateSchema.parse(item);
+          await storage.createTemplate(data);
+          imported++;
+        } catch { skipped++; }
+      }
+      emitDataChanged("templates", "created");
+      res.json({ message: `تم استيراد ${imported} قالب، تم تخطي ${skipped}` });
+    } catch {
+      res.status(500).json({ message: "خطأ في استيراد القوالب" });
+    }
+  });
+
+  // Bulk operations
+  app.post("/api/templates/bulk", authMiddleware("admin"), async (req, res) => {
+    try {
+      const { action, ids, data } = req.body;
+      if (!Array.isArray(ids) || ids.length === 0) return res.status(400).json({ message: "يجب تحديد قوالب" });
+      if (action === "delete") {
+        await storage.bulkDeleteTemplates(ids);
+      } else if (action === "update") {
+        await storage.bulkUpdateTemplates(ids, data || {});
+      } else {
+        return res.status(400).json({ message: "إجراء غير صالح" });
+      }
+      emitDataChanged("templates", action === "delete" ? "deleted" : "updated");
+      res.json({ message: `تم تنفيذ العملية على ${ids.length} قالب` });
+    } catch {
+      res.status(500).json({ message: "خطأ في العملية الجماعية" });
+    }
   });
 
   // ======================
@@ -553,19 +1208,34 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.post(api.blockedWords.create.path, authMiddleware("admin"), async (req, res) => {
-    const w = await storage.createBlockedWord(req.body);
-    await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_blocked_word", details: `كلمة محظورة: ${w.word}` });
-    res.json(w);
+    try {
+      const data = insertBlockedWordSchema.parse(req.body);
+      const w = await storage.createBlockedWord(data);
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "create_blocked_word", details: `كلمة محظورة: ${w.word}` });
+      emitDataChanged("blocked-words", "created");
+      res.json(w);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في إضافة الكلمة" });
+    }
   });
 
   app.patch("/api/blocked-words/:id", authMiddleware("admin"), async (req, res) => {
-    const w = await storage.updateBlockedWord(Number(req.params.id), req.body);
-    if (!w) return res.status(404).json({ message: "الكلمة غير موجودة" });
-    res.json(w);
+    try {
+      const data = updateBlockedWordSchema.parse(req.body);
+      const w = await storage.updateBlockedWord(Number(req.params.id), data);
+      if (!w) return res.status(404).json({ message: "الكلمة غير موجودة" });
+      emitDataChanged("blocked-words", "updated");
+      res.json(w);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث الكلمة" });
+    }
   });
 
   app.delete("/api/blocked-words/:id", authMiddleware("admin"), async (req, res) => {
     await storage.deleteBlockedWord(Number(req.params.id));
+    emitDataChanged("blocked-words", "deleted");
     res.json({ message: "تم حذف الكلمة المحظورة" });
   });
 
@@ -576,17 +1246,252 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json(await storage.getViolations());
   });
 
+  app.delete("/api/violations/:id", authMiddleware("admin"), async (req, res) => {
+    await storage.deleteViolation(Number(req.params.id));
+    emitDataChanged("violations", "deleted");
+    res.json({ message: "تم حذف المخالفة" });
+  });
+
+  app.delete("/api/violations", authMiddleware("admin"), async (_req, res) => {
+    await storage.clearViolations();
+    emitDataChanged("violations", "cleared");
+    res.json({ message: "تم مسح جميع المخالفات" });
+  });
+
+  app.delete("/api/violations/phone/:phone", authMiddleware("admin"), async (req, res) => {
+    await storage.deleteViolationsByPhone(req.params.phone);
+    emitDataChanged("violations", "deleted");
+    res.json({ message: "تم حذف مخالفات هذا الرقم" });
+  });
+
   // ======================
   // SETTINGS ROUTES
   // ======================
   app.get(api.settings.aiConfig.path, authMiddleware(), async (_req, res) => {
-    res.json(await storage.getAiConfig());
+    const config = await storage.getAiConfig();
+    // Return masked API key for security
+    const safe = { ...config, apiKey: config.apiKey ? "•".repeat(8) + config.apiKey.slice(-4) : null };
+    res.json(safe);
   });
 
   app.patch(api.settings.updateAiConfig.path, authMiddleware("admin"), async (req, res) => {
-    const config = await storage.updateAiConfig(req.body);
-    await storage.createAuditLog({ userId: (req as any).user.userId, action: "update_ai_config", details: JSON.stringify(req.body) });
-    res.json(config);
+    try {
+      const data = updateAiConfigSchema.parse(req.body);
+      const config = await storage.updateAiConfig(data);
+      // Rebuild global AI client with new config
+      if (data.apiKey || data.baseUrl || data.provider) {
+        try {
+          const cfg = await storage.getAiConfig();
+          if (cfg.apiKey) {
+            const baseURL = cfg.baseUrl || PROVIDER_URLS[cfg.provider] || PROVIDER_URLS.openai;
+            ai = new OpenAI({ apiKey: cfg.apiKey, baseURL });
+          }
+        } catch {}
+      }
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "update_ai_config", details: JSON.stringify({ ...data, apiKey: data.apiKey ? "***" : undefined }) });
+      emitDataChanged("ai-config", "updated");
+      // Return config without exposing full API key
+      const safe = { ...config, apiKey: config.apiKey ? "•".repeat(8) + config.apiKey.slice(-4) : null };
+      res.json(safe);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث إعدادات الذكاء" });
+    }
+  });
+
+  // ======================
+  // AI ROUTES — test, models, Copilot auth
+  // ======================
+  app.post("/api/ai/test", authMiddleware("admin"), async (req, res) => {
+    try {
+      const { provider, apiKey, baseUrl, model } = req.body;
+      if (!apiKey) return res.status(400).json({ message: "مفتاح API مطلوب" });
+
+      const url = baseUrl || PROVIDER_URLS[provider] || PROVIDER_URLS.openai;
+      const client = new OpenAI({ apiKey, baseURL: url });
+
+      const completion = await client.chat.completions.create({
+        model: model || "gpt-4o-mini",
+        messages: [{ role: "user", content: "Say hello in one word" }],
+        max_tokens: 10,
+      });
+
+      const text = completion.choices[0]?.message?.content;
+      res.json({ success: true, response: text, model: completion.model });
+    } catch (err: any) {
+      console.error("[AI Test]", err.message);
+      res.status(400).json({ success: false, message: err.message || "فشل الاتصال" });
+    }
+  });
+
+  app.post("/api/ai/models", authMiddleware("admin"), async (req, res) => {
+    try {
+      const { provider, apiKey, baseUrl } = req.body;
+      if (!apiKey) return res.status(400).json({ message: "مفتاح API مطلوب" });
+
+      const url = baseUrl || PROVIDER_URLS[provider] || PROVIDER_URLS.openai;
+
+      // Google Gemini uses a different models endpoint
+      if (provider === "google") {
+        try {
+          const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
+          if (!resp.ok) throw new Error("فشل جلب نماذج Google");
+          const data = await resp.json() as any;
+          const models = (data.models || [])
+            .filter((m: any) => m.name?.includes("gemini"))
+            .map((m: any) => ({
+              id: m.name?.replace("models/", "") || m.name,
+              name: m.displayName || m.name,
+              owned_by: "google",
+            }));
+          return res.json({ models });
+        } catch (err: any) {
+          return res.status(400).json({ message: err.message });
+        }
+      }
+
+      // Anthropic — no models list API, return known models
+      if (provider === "anthropic") {
+        return res.json({
+          models: [
+            { id: "claude-sonnet-4-20250514", name: "Claude Sonnet 4", owned_by: "anthropic" },
+            { id: "claude-3-7-sonnet-20250219", name: "Claude 3.7 Sonnet", owned_by: "anthropic" },
+            { id: "claude-3-5-sonnet-20241022", name: "Claude 3.5 Sonnet", owned_by: "anthropic" },
+            { id: "claude-3-5-haiku-20241022", name: "Claude 3.5 Haiku", owned_by: "anthropic" },
+            { id: "claude-3-opus-20240229", name: "Claude 3 Opus", owned_by: "anthropic" },
+            { id: "claude-3-haiku-20240307", name: "Claude 3 Haiku", owned_by: "anthropic" },
+          ]
+        });
+      }
+
+      // OpenAI-compatible providers (OpenAI, Groq, Together, OpenRouter, xAI, DeepSeek, Custom)
+      const client = new OpenAI({ apiKey, baseURL: url });
+      const list = await client.models.list();
+      const models: any[] = [];
+      for await (const m of list) {
+        models.push({ id: m.id, name: m.id, owned_by: m.owned_by || provider });
+      }
+      // Sort by name
+      models.sort((a, b) => a.id.localeCompare(b.id));
+      res.json({ models });
+    } catch (err: any) {
+      console.error("[AI Models]", err.message);
+      res.status(400).json({ message: err.message || "فشل جلب النماذج" });
+    }
+  });
+
+  // Copilot Device Flow — Step 1: request device code
+  app.post("/api/ai/copilot/device-code", authMiddleware("admin"), async (_req, res) => {
+    try {
+      const clientId = "Iv1.b507a08c87ecfe98"; // GitHub Copilot CLI client ID (public)
+      const resp = await fetch("https://github.com/login/device/code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": "NexusFlow/1.0" },
+        body: JSON.stringify({ client_id: clientId, scope: "copilot" }),
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        console.log("[Copilot] Device code failed:", resp.status, text.substring(0, 200));
+        throw new Error("فشل بدء مصادقة GitHub");
+      }
+      const data = await resp.json() as any;
+      console.log("[Copilot] Device code obtained:", data.user_code);
+      res.json(data);
+    } catch (err: any) {
+      res.status(400).json({ message: err.message });
+    }
+  });
+
+  // Copilot Device Flow — Step 2: poll for token
+  app.post("/api/ai/copilot/poll-token", authMiddleware("admin"), async (req, res) => {
+    try {
+      const { device_code } = req.body;
+      if (!device_code) return res.status(400).json({ message: "device_code مطلوب" });
+      const clientId = "Iv1.b507a08c87ecfe98";
+      const resp = await fetch("https://github.com/login/oauth/access_token", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": "NexusFlow/1.0",
+        },
+        body: JSON.stringify({
+          client_id: clientId,
+          device_code,
+          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        }),
+      });
+
+      let data: any;
+      const respText = await resp.text();
+      try { data = JSON.parse(respText); } catch {
+        console.log("[Copilot Poll] Non-JSON response from GitHub:", respText.substring(0, 200));
+        return res.json({ status: "authorization_pending" });
+      }
+
+      console.log("[Copilot Poll] GitHub response:", JSON.stringify({ error: data.error, has_token: !!data.access_token }));
+
+      if (data.access_token) {
+        // Save the GitHub access token — try to get Copilot internal token
+        let copilotToken = data.access_token;
+        try {
+          const copilotResp = await fetch("https://api.github.com/copilot_internal/v2/token", {
+            headers: {
+              Authorization: `token ${data.access_token}`,
+              Accept: "application/json",
+              "User-Agent": "NexusFlow/1.0",
+            },
+          });
+          if (copilotResp.ok) {
+            const copilotData = await copilotResp.json() as any;
+            if (copilotData.token) {
+              copilotToken = copilotData.token;
+              console.log("[Copilot] Got internal Copilot token (expires_at:", copilotData.expires_at, ")");
+            }
+          } else {
+            console.log("[Copilot] Internal token endpoint returned:", copilotResp.status, "- using GitHub token as fallback");
+          }
+        } catch (e: any) {
+          console.log("[Copilot] Internal token fetch failed:", e.message, "- using GitHub token as fallback");
+        }
+
+        // Auto-save the config
+        try {
+          await storage.updateAiConfig({
+            provider: "copilot",
+            apiKey: data.access_token, // Always save the long-lived GitHub token
+            baseUrl: "https://api.githubcopilot.com",
+          });
+          // Rebuild AI client
+          const cfg = await storage.getAiConfig();
+          if (cfg && cfg.apiKey) {
+            const baseURL = cfg.baseUrl || PROVIDER_URLS["copilot"];
+            ai = new OpenAI({ apiKey: copilotToken, baseURL });
+          }
+          console.log("[Copilot] Config saved & AI client rebuilt");
+        } catch (e: any) {
+          console.log("[Copilot] Failed to auto-save config:", e.message);
+        }
+
+        return res.json({ status: "ready", token: copilotToken, github_token: data.access_token });
+      }
+
+      // Still waiting
+      if (data.error === "authorization_pending") {
+        return res.json({ status: "authorization_pending" });
+      }
+
+      // GitHub says slow down — tell client to increase interval
+      if (data.error === "slow_down") {
+        return res.json({ status: "slow_down" });
+      }
+
+      // Expired or denied
+      res.json({ status: data.error || "error", error_description: data.error_description || "حدث خطأ في المصادقة" });
+    } catch (err: any) {
+      console.error("[Copilot Poll] Error:", err.message);
+      res.json({ status: "authorization_pending" }); // Don't send 400 — let client keep polling
+    }
   });
 
   app.get(api.settings.antiSpam.path, authMiddleware(), async (_req, res) => {
@@ -594,8 +1499,15 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.patch(api.settings.updateAntiSpam.path, authMiddleware("admin"), async (req, res) => {
-    const config = await storage.updateAntiSpamConfig(req.body);
-    res.json(config);
+    try {
+      const data = updateAntiSpamSchema.parse(req.body);
+      const config = await storage.updateAntiSpamConfig(data);
+      emitDataChanged("anti-spam-config", "updated");
+      res.json(config);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث إعدادات مكافحة السبام" });
+    }
   });
 
   app.get(api.settings.autoReply.path, authMiddleware(), async (_req, res) => {
@@ -603,8 +1515,15 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.patch(api.settings.updateAutoReply.path, authMiddleware("admin"), async (req, res) => {
-    const config = await storage.updateAutoReplySchedule(req.body);
-    res.json(config);
+    try {
+      const data = updateAutoReplySchema.parse(req.body);
+      const config = await storage.updateAutoReplySchedule(data);
+      emitDataChanged("auto-reply-schedule", "updated");
+      res.json(config);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث إعدادات الرد التلقائي" });
+    }
   });
 
   app.get(api.settings.telegram.path, authMiddleware("admin"), async (_req, res) => {
@@ -612,12 +1531,89 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.patch(api.settings.updateTelegram.path, authMiddleware("admin"), async (req, res) => {
-    const config = await storage.updateTelegramConfig(req.body);
-    res.json(config);
+    try {
+      const data = updateTelegramConfigSchema.parse(req.body);
+      const config = await storage.updateTelegramConfig(data);
+      // Reload telegram bot config after update
+      await telegramBot.reloadConfig();
+      res.json(config);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث إعدادات تيليجرام" });
+    }
+  });
+
+  // Test telegram connection
+  app.post(api.settings.testTelegram.path, authMiddleware("admin"), async (req, res) => {
+    try {
+      const result = await telegramBot.testConnection();
+      if (result.success) {
+        // Send test message if admin chat ID is configured
+        const config = await storage.getTelegramConfig();
+        if (config.adminChatId) {
+          await telegramBot.sendMessage(config.adminChatId, "✅ تم الاتصال بنجاح!\n\nهذه رسالة اختبار من نظام الإدارة.");
+          res.json({ success: true, message: "Bot connected and test message sent", botInfo: result.botInfo });
+        } else {
+          res.json({ success: true, message: "Bot connected but no admin chat ID configured", botInfo: result.botInfo });
+        }
+      } else {
+        res.json({ success: false, error: result.error });
+      }
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  });
+
+  // Get telegram forward logs
+  app.get(api.settings.telegramLogs.path, authMiddleware("admin"), async (_req, res) => {
+    try {
+      const logs = await storage.getTelegramForwardLogs();
+      res.json(logs);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Get telegram bot stats
+  app.get("/api/settings/telegram/stats", authMiddleware("admin"), async (_req, res) => {
+    try {
+      const stats = await storage.getMessageStats();
+      res.json({
+        messagesToday: stats.today || 0,
+        messagesTotal: stats.total || 0,
+        commandsUsed: 0,
+        lastActive: stats.lastActive || null,
+        successRate: stats.total ? Math.round((stats.success / stats.total) * 100) : 0,
+      });
+    } catch (error: any) {
+      res.status(500).json({ 
+        messagesToday: 0, 
+        messagesTotal: 0, 
+        commandsUsed: 0, 
+        lastActive: null 
+      });
+    }
   });
 
   app.get(api.settings.whatsapp.path, authMiddleware("admin"), async (_req, res) => {
     res.json(await storage.getWhatsAppSessions());
+  });
+
+  // Bot Settings
+  app.get(api.settings.botSettings.path, authMiddleware(), async (_req, res) => {
+    res.json(await storage.getBotSettings());
+  });
+
+  app.patch(api.settings.updateBotSettings.path, authMiddleware("admin"), async (req, res) => {
+    try {
+      const data = updateBotSettingsSchema.parse(req.body);
+      const settings = await storage.updateBotSettings(data);
+      await storage.createAuditLog({ userId: (req as any).user.userId, action: "update_bot_settings", details: JSON.stringify(data) });
+      res.json(settings);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      res.status(500).json({ message: "خطأ في تحديث إعدادات البوت" });
+    }
   });
 
   // ======================
@@ -703,17 +1699,1095 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // ======================
+  // QUEUE / SCHEDULED MESSAGES ROUTES
+  // ======================
+  const { messageQueue } = await import("./queue");
+  
+  // Get queue stats
+  app.get("/api/queue/stats", authMiddleware(), async (req, res) => {
+    try {
+      const stats = await messageQueue.getStats();
+      res.json(stats);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Get all pending jobs
+  app.get("/api/queue/jobs", authMiddleware(), async (req, res) => {
+    try {
+      const jobs = messageQueue.getPendingJobs();
+      res.json(jobs);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Get job history (completed/failed/cancelled)
+  app.get("/api/queue/history", authMiddleware(), async (req, res) => {
+    try {
+      const limit = parseInt(req.query.limit as string) || 100;
+      const statusFilter = req.query.status as string | undefined;
+      const history = await messageQueue.getHistory(limit, statusFilter);
+      res.json(history);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Schedule a single message
+  app.post("/api/queue/schedule-message", authMiddleware(), async (req, res) => {
+    try {
+      const data = scheduleMessageSchema.parse(req.body);
+      
+      if (!data.contactId && !data.phone && !data.groupId) {
+        return res.status(400).json({ message: "contactId, phone, or groupId is required" });
+      }
+      
+      const jobId = await messageQueue.addJob({
+        type: "scheduled_message",
+        payload: { contactId: data.contactId, phone: data.phone, groupId: data.groupId, content: data.content },
+        scheduledAt: new Date(data.scheduledAt),
+        priority: data.priority,
+        maxRetries: 3,
+        label: data.label,
+        recurringPattern: data.recurringPattern || undefined,
+        recurringEnd: data.recurringEnd ? new Date(data.recurringEnd) : undefined,
+      });
+      
+      res.json({ success: true, jobId });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: error.errors[0].message });
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Schedule a broadcast
+  app.post("/api/queue/schedule-broadcast", authMiddleware(), async (req, res) => {
+    try {
+      const data = scheduleBroadcastSchema.parse(req.body);
+      
+      if ((!data.contactIds || data.contactIds.length === 0) && (!data.groupIds || data.groupIds.length === 0)) {
+        return res.status(400).json({ message: "contactIds or groupIds are required" });
+      }
+      
+      const jobId = await messageQueue.addJob({
+        type: "broadcast",
+        payload: { 
+          contactIds: data.contactIds, 
+          groupIds: data.groupIds, 
+          content: data.content,
+          delayBetweenMessages: data.delayBetweenMessages,
+        },
+        scheduledAt: new Date(data.scheduledAt),
+        priority: data.priority,
+        maxRetries: 2,
+        label: data.label,
+        recurringPattern: data.recurringPattern || undefined,
+        recurringEnd: data.recurringEnd ? new Date(data.recurringEnd) : undefined,
+      });
+      
+      res.json({ success: true, jobId });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: error.errors[0].message });
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Edit a pending job
+  app.patch("/api/queue/jobs/:jobId", authMiddleware(), async (req, res) => {
+    try {
+      const jobId = Array.isArray(req.params.jobId) ? req.params.jobId[0] : req.params.jobId;
+      const data = editJobSchema.parse(req.body);
+      
+      const updates: any = {};
+      if (data.content !== undefined) updates.content = data.content;
+      if (data.scheduledAt) updates.scheduledAt = new Date(data.scheduledAt);
+      if (data.priority !== undefined) updates.priority = data.priority;
+      if (data.label !== undefined) updates.label = data.label;
+      if (data.recurringPattern !== undefined) updates.recurringPattern = data.recurringPattern;
+      if (data.recurringEnd) updates.recurringEnd = new Date(data.recurringEnd);
+      
+      const success = await messageQueue.editJob(jobId, updates);
+      if (!success) return res.status(404).json({ message: "Job not found or not editable" });
+      
+      res.json({ success: true });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: error.errors[0].message });
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Cancel a job
+  app.delete("/api/queue/jobs/:jobId", authMiddleware(), async (req, res) => {
+    try {
+      const jobId = Array.isArray(req.params.jobId) ? req.params.jobId[0] : req.params.jobId;
+      const success = await messageQueue.cancelJob(jobId);
+      
+      if (!success) {
+        return res.status(404).json({ message: "Job not found" });
+      }
+      
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Bulk cancel jobs
+  app.post("/api/queue/bulk-cancel", authMiddleware(), async (req, res) => {
+    try {
+      const { jobIds } = req.body;
+      if (!Array.isArray(jobIds) || jobIds.length === 0) {
+        return res.status(400).json({ message: "jobIds array is required" });
+      }
+      const cancelled = await messageQueue.bulkCancelJobs(jobIds);
+      res.json({ success: true, cancelled });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Retry a failed job
+  app.post("/api/queue/retry/:dbId", authMiddleware(), async (req, res) => {
+    try {
+      const dbId = parseInt(req.params.dbId as string);
+      if (isNaN(dbId)) return res.status(400).json({ message: "Invalid job ID" });
+      
+      const success = await messageQueue.retryJob(dbId);
+      if (!success) return res.status(404).json({ message: "Job not found or not in failed state" });
+      
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Pause/Resume queue
+  app.post("/api/queue/pause", authMiddleware(), async (req, res) => {
+    messageQueue.pauseQueue();
+    res.json({ success: true, paused: true });
+  });
+
+  app.post("/api/queue/resume", authMiddleware(), async (req, res) => {
+    messageQueue.resumeQueue();
+    res.json({ success: true, paused: false });
+  });
+
+  // ======================
+  // WORKFLOW ROUTES
+  // ======================
+  const { workflowEngine } = await import("./workflow-engine");
+
+  // Get all workflows
+  app.get("/api/workflows", authMiddleware(), async (req, res) => {
+    try {
+      const wfs = await storage.getWorkflows();
+      // Attach steps for each workflow
+      const result = await Promise.all(wfs.map(async (wf: any) => {
+        const steps = await storage.getWorkflowSteps(wf.id);
+        return { ...wf, steps, stepsCount: steps.length };
+      }));
+      res.json(result);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Get single workflow with steps
+  app.get("/api/workflows/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const wf = await storage.getWorkflow(id);
+      if (!wf) return res.status(404).json({ message: "Workflow not found" });
+      const steps = await storage.getWorkflowSteps(id);
+      res.json({ ...wf, steps });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Create workflow
+  app.post("/api/workflows", authMiddleware(), async (req, res) => {
+    try {
+      const { steps, ...workflowData } = req.body;
+      const wf = await storage.createWorkflow(workflowData);
+      if (!wf) return res.status(500).json({ message: "Failed to create workflow" });
+      
+      // Create steps if provided
+      if (steps && Array.isArray(steps)) {
+        for (const step of steps) {
+          await storage.createWorkflowStep({
+            workflowId: wf.id,
+            stepOrder: step.stepOrder || step.order || 0,
+            type: step.type,
+            label: step.label,
+            config: typeof step.config === "string" ? step.config : JSON.stringify(step.config || {}),
+            enabled: step.enabled !== false,
+          });
+        }
+      }
+      
+      const result = await storage.getWorkflow(wf.id);
+      const resultSteps = await storage.getWorkflowSteps(wf.id);
+      res.json({ ...result, steps: resultSteps });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Update workflow
+  app.patch("/api/workflows/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const { steps, ...updates } = req.body;
+      
+      await storage.updateWorkflow(id, updates);
+      
+      // Replace steps if provided
+      if (steps && Array.isArray(steps)) {
+        await storage.replaceWorkflowSteps(id, steps.map((s: any, idx: number) => ({
+          workflowId: id,
+          stepOrder: s.stepOrder ?? s.order ?? idx,
+          type: s.type,
+          label: s.label || null,
+          config: typeof s.config === "string" ? s.config : JSON.stringify(s.config || {}),
+          enabled: s.enabled !== false,
+        })));
+      }
+      
+      const result = await storage.getWorkflow(id);
+      const resultSteps = await storage.getWorkflowSteps(id);
+      res.json({ ...result, steps: resultSteps });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Delete workflow
+  app.delete("/api/workflows/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      await storage.deleteWorkflow(id);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Toggle workflow active state
+  app.post("/api/workflows/:id/toggle", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const wf = await storage.getWorkflow(id);
+      if (!wf) return res.status(404).json({ message: "Workflow not found" });
+      await storage.updateWorkflow(id, { isActive: !wf.isActive });
+      res.json({ success: true, isActive: !wf.isActive });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Get workflow sessions
+  app.get("/api/workflow-sessions", authMiddleware(), async (req, res) => {
+    try {
+      const filters: any = {};
+      if (req.query.workflowId) filters.workflowId = parseInt(req.query.workflowId as string);
+      if (req.query.phone) filters.phone = req.query.phone as string;
+      if (req.query.status) filters.status = req.query.status as string;
+      const sessions = await storage.getWorkflowSessions(filters);
+      res.json(sessions);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Cancel a workflow session
+  app.delete("/api/workflow-sessions/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      await storage.updateWorkflowSession(id, { status: "cancelled", completedAt: new Date() });
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // ======================
+  // WORKFLOW STEP ROUTES
+  // ======================
+  // Add a step to a workflow
+  app.post("/api/workflows/:id/steps", authMiddleware(), async (req, res) => {
+    try {
+      const workflowId = parseInt(req.params.id as string);
+      const existingSteps = await storage.getWorkflowSteps(workflowId);
+      const step = await storage.createWorkflowStep({
+        workflowId,
+        stepOrder: req.body.stepOrder ?? existingSteps.length,
+        type: req.body.type,
+        label: req.body.label || null,
+        config: typeof req.body.config === "string" ? req.body.config : JSON.stringify(req.body.config || {}),
+        enabled: req.body.enabled !== false,
+      });
+      res.json(step);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Update a single step
+  app.patch("/api/workflows/:id/steps/:stepId", authMiddleware(), async (req, res) => {
+    try {
+      const stepId = parseInt(req.params.stepId as string);
+      const updates: any = {};
+      if (req.body.type !== undefined) updates.type = req.body.type;
+      if (req.body.label !== undefined) updates.label = req.body.label;
+      if (req.body.config !== undefined) updates.config = typeof req.body.config === "string" ? req.body.config : JSON.stringify(req.body.config);
+      if (req.body.enabled !== undefined) updates.enabled = req.body.enabled;
+      if (req.body.stepOrder !== undefined) updates.stepOrder = req.body.stepOrder;
+      await storage.updateWorkflowStep(stepId, updates);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Delete a step
+  app.delete("/api/workflows/:id/steps/:stepId", authMiddleware(), async (req, res) => {
+    try {
+      const stepId = parseInt(req.params.stepId as string);
+      await storage.deleteWorkflowStep(stepId);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // ======================
+  // PRODUCT ROUTES
+  // ======================
+  app.get("/api/products", authMiddleware(), async (req, res) => {
+    try {
+      const filters: any = {};
+      if (req.query.category) filters.category = req.query.category as string;
+      if (req.query.active) filters.isActive = req.query.active === "true";
+      const prods = await storage.getProducts(filters);
+      res.json(prods);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.get("/api/products/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const p = await storage.getProduct(id);
+      if (!p) return res.status(404).json({ message: "Product not found" });
+      res.json(p);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.post("/api/products", authMiddleware(), async (req, res) => {
+    try {
+      const p = await storage.createProduct(req.body);
+      res.json(p);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.patch("/api/products/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const p = await storage.updateProduct(id, req.body);
+      res.json(p);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.delete("/api/products/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      await storage.deleteProduct(id);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // ======================
+  // ORDER ROUTES
+  // ======================
+  app.get("/api/orders", authMiddleware(), async (req, res) => {
+    try {
+      const filters: any = {};
+      if (req.query.phone) filters.phone = req.query.phone as string;
+      if (req.query.status) filters.status = req.query.status as string;
+      const ords = await storage.getOrders(filters);
+      res.json(ords);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.get("/api/orders/stats", authMiddleware(), async (req, res) => {
+    try {
+      const stats = await storage.getOrderStats();
+      res.json(stats);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.get("/api/orders/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const o = await storage.getOrder(id);
+      if (!o) return res.status(404).json({ message: "Order not found" });
+      res.json(o);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.patch("/api/orders/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const o = await storage.updateOrder(id, req.body);
+      res.json(o);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Approve/reject an order (also handles workflow session resumption)
+  app.post("/api/orders/:id/action", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      const { action, adminNotes } = req.body;
+      
+      if (!["approve", "reject"].includes(action)) {
+        return res.status(400).json({ message: "Action must be approve or reject" });
+      }
+      
+      const order = await storage.getOrder(id);
+      if (!order) return res.status(404).json({ message: "Order not found" });
+      
+      const result = await workflowEngine.handleAdminAction(order.orderNumber, action, adminNotes);
+      res.json({ success: true, message: result });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.delete("/api/orders/:id", authMiddleware(), async (req, res) => {
+    try {
+      const id = parseInt(req.params.id as string);
+      await storage.deleteOrder(id);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // ======================
   // INTEGRATION ROUTES (WhatsApp & Telegram)
   // ======================
   try {
-    const whatsappRouter = (await import("./integrations/whatsapp-routes")).default;
+    const { default: whatsappRouter, setupWhatsAppHandler } = await import("./integrations/whatsapp-routes");
     const telegramRouter = (await import("./integrations/telegram-routes")).default;
     app.use("/api/whatsapp", authMiddleware(), whatsappRouter);
     app.use("/api/telegram", authMiddleware(), telegramRouter);
+    
+    // Setup WhatsApp message handler to process incoming messages
+    setupWhatsAppHandler(async (msg) => {
+      try {
+        console.log(`[WhatsApp] 📩 ${msg.senderName} (${msg.from}): "${msg.body.substring(0, 80)}"${msg.isGroup ? ` [Group: ${msg.groupName}]` : ""}`);
+        
+        // Skip status@broadcast and @lid messages (extra safety)
+        const senderPhone = msg.from.replace(/@(c\.us|g\.us|s\.whatsapp\.net)$/i, "");
+        if (senderPhone === "status@broadcast" || senderPhone.includes("@broadcast") || senderPhone.includes("@lid")) {
+          console.log(`[WhatsApp] ⏭️ Skipping status/lid message from: ${senderPhone}`);
+          return null;
+        }
+        
+        // Get bot settings
+        const botSettings = await storage.getBotSettings();
+        
+        // ===== Create/update contact for private messages =====
+        let contact = await storage.getContactByPhone(senderPhone);
+        const isNewContact = !contact;
+        
+        try {
+          // Create or update contact for ALL messages (private and group)
+          if (isNewContact) {
+            contact = await storage.createContact({
+              phone: senderPhone,
+              name: msg.isGroup ? (msg.groupName || msg.senderName || null) : (msg.senderName || null),
+              platform: "whatsapp",
+              totalMessages: 1,
+              lastMessageAt: new Date() as any,
+            }) || null;
+          } else if (contact) {
+            // Use direct SQL increment for totalMessages to avoid race conditions
+            await storage.incrementContactMessages(contact.id, {
+              name: msg.isGroup ? (msg.groupName || contact.name) : (msg.senderName || contact.name),
+            });
+          }
+        } catch (contactError) {
+          console.error("[WhatsApp] Contact create/update error:", (contactError as Error).message);
+          // Continue — don't let contact error prevent message saving
+        }
+        
+        // ===== Check if contact is blocked (with auto-unblock on expiry) =====
+        if (contact?.isBlocked) {
+          if (contact.blockExpiresAt && new Date(contact.blockExpiresAt) < new Date()) {
+            // Block expired — auto-unblock (DB + real WhatsApp)
+            await storage.unblockContact(contact.id);
+            await whatsappService.unblockContact(senderPhone);
+            whatsappService.cancelAutoUnblock(senderPhone);
+            contact = await storage.getContactByPhone(senderPhone);
+            console.log(`[WhatsApp] 🔓 Auto-unblocked ${senderPhone} (block expired)`);
+          } else {
+            // Still blocked — silently drop message + re-apply block
+            const remaining = contact.blockExpiresAt
+              ? Math.ceil((new Date(contact.blockExpiresAt).getTime() - Date.now()) / 60000)
+              : null;
+            console.log(`[WhatsApp] 🚫 Blocked contact ${senderPhone} tried to send. Remaining: ${remaining ? remaining + ' min' : 'permanent'}`);
+            
+            // Save the blocked message in DB for records
+            await storage.createMessage({
+              messageId: msg.id,
+              webhookId: "whatsapp-live",
+              senderName: msg.senderName,
+              senderPhone,
+              senderPlatform: "whatsapp",
+              content: msg.body,
+              messageType: msg.mediaType || "text",
+              status: "blocked",
+              isGroup: msg.isGroup,
+              groupName: msg.groupName,
+              responseMethod: "contact_blocked",
+              conversationId: senderPhone,
+            });
+            
+            // Re-apply real WhatsApp block immediately (they bypassed somehow)
+            try {
+              await whatsappService.blockContact(senderPhone);
+              console.log(`[WhatsApp] 🔒 Re-applied real block on ${senderPhone}`);
+            } catch (e) {
+              console.error(`[WhatsApp] Failed to re-apply block on ${senderPhone}:`, e);
+            }
+            
+            // Return null — do NOT send any reply to already-blocked user
+            return null;
+          }
+        }
+        
+        // Forward to Telegram if configured
+        try {
+          await telegramBot.forwardMessage({
+            messageId: msg.id,
+            senderPhone,
+            senderName: msg.senderName || "Unknown",
+            messageContent: msg.body,
+            isGroup: msg.isGroup,
+            groupName: msg.groupName,
+          });
+        } catch (telegramError) {
+          // Silent - telegram may not be configured
+        }
+        
+        // ===== Check blocked words =====
+        if (msg.body && msg.body.trim()) {
+          try {
+            const blockedCheck = await checkBlockedWords(msg.body);
+            if (blockedCheck.blocked) {
+              // Get anti-spam config for dynamic thresholds
+              const spamConfig = await storage.getAntiSpamConfig();
+              const warningsThreshold = spamConfig.warningsBeforeBlock || 3;
+              const blockDurationSec = spamConfig.blockDuration || 3600;
+              
+              console.log(`[WhatsApp] 🚫 Blocked word detected: "${blockedCheck.word}" from ${senderPhone} (severity: ${blockedCheck.severity}, action: ${blockedCheck.action})`);
+              
+              // Increment warnings on contact and auto-block if needed
+              const blockDelay = ((spamConfig as any).blockDelaySeconds ?? 5) * 1000;
+              const shouldNotify = (spamConfig as any).sendBlockNotification !== false;
+              const customBlockMsg = (spamConfig as any).blockNotificationMessage || null;
+              const customWarningMsg = (spamConfig as any).warningMessage || null;
+              let wasBlocked = false;
+              if (contact) {
+                const newWarnings = (contact.warnings || 0) + 1;
+                await storage.updateContact(contact.id, { warnings: newWarnings } as any);
+                if (blockedCheck.severity === "high" || newWarnings >= warningsThreshold) {
+                  wasBlocked = true;
+                  await storage.blockContact(contact.id, `كلمة محظورة: ${blockedCheck.word}`, blockDurationSec);
+                  // Delayed real block: send notification first, wait configured delay, then block
+                  const blockPhone = senderPhone;
+                  const blockDur = blockDurationSec;
+                  const durationText = blockDur === 0 ? "دائم" : blockDur >= 86400 ? `${Math.floor(blockDur / 86400)} يوم` : blockDur >= 3600 ? `${Math.floor(blockDur / 3600)} ساعة` : `${Math.ceil(blockDur / 60)} دقيقة`;
+                  if (shouldNotify) {
+                    try {
+                      const notifMsg = customBlockMsg
+                        ? customBlockMsg.replace('{duration}', durationText).replace('{reason}', `كلمة محظورة (${blockedCheck.word})`)
+                        : `🚫 تم حظرك لمدة ${durationText} بسبب مخالفة السياسة.\nالسبب: كلمة محظورة (${blockedCheck.word})\n\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+                      await whatsappService.sendMessage({ to: blockPhone, message: notifMsg });
+                    } catch (e) { /* silent */ }
+                  }
+                  setTimeout(async () => {
+                    try {
+                      console.log(`[WhatsApp] ⏰ Delayed block timer fired for ${blockPhone}, applying real block now...`);
+                      const blockResult = await whatsappService.blockContact(blockPhone);
+                      console.log(`[WhatsApp] 🔒 Delayed block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${blockPhone} (warnings: ${newWarnings}/${warningsThreshold}, duration: ${blockDur}s)`);
+                      if (blockDur > 0) {
+                        whatsappService.scheduleAutoUnblock(blockPhone, blockDur, async (phone: string) => {
+                          const c = await storage.getContactByPhone(phone);
+                          if (c) await storage.unblockContact(c.id);
+                          emitDataChanged("contacts", "updated");
+                        });
+                      }
+                    } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+                  }, blockDelay);
+                  console.log(`[WhatsApp] ⏳ Block notification sent to ${blockPhone}, real block in ${blockDelay/1000}s`);
+                }
+              }
+              
+              // Log violation
+              await storage.createViolation({
+                contactPhone: senderPhone,
+                contactName: msg.senderName || null,
+                platform: "whatsapp",
+                messageContent: msg.body,
+                violationType: "blocked_word",
+                matchedWord: blockedCheck.word || null,
+                severity: blockedCheck.severity || "medium",
+                actionTaken: blockedCheck.action || "warn",
+              });
+              
+              // Save message as blocked
+              const blockedMsg = await storage.createMessage({
+                messageId: msg.id,
+                webhookId: "whatsapp-live",
+                senderName: msg.senderName,
+                senderPhone,
+                senderPlatform: "whatsapp",
+                content: msg.body,
+                messageType: msg.mediaType || "text",
+                status: "blocked",
+                isGroup: msg.isGroup,
+                groupName: msg.groupName,
+                responseMethod: "blocked_word",
+                conversationId: senderPhone,
+              });
+              
+              // Emit blocked message event
+              emitNewMessage({
+                id: blockedMsg?.id || msg.id,
+                messageId: msg.id,
+                senderName: msg.senderName,
+                senderPhone,
+                content: msg.body,
+                messageType: msg.mediaType || "text",
+                platform: "whatsapp",
+                isGroup: msg.isGroup,
+                groupName: msg.groupName,
+                status: "blocked",
+                responseMethod: "blocked_word",
+                createdAt: new Date().toISOString(),
+              });
+              
+              // Update stats
+              try { const s = await storage.getMessageStats(); emitStatsUpdate(s); } catch(e) {}
+              
+              // Notify via Telegram
+              try {
+                await telegramBot.forwardMessage({
+                  messageId: msg.id,
+                  senderPhone,
+                  senderName: msg.senderName || "Unknown",
+                  messageContent: `🚫 [كلمة محظورة: ${blockedCheck.word}] (${blockedCheck.severity})\n\n${msg.body}`,
+                  isGroup: msg.isGroup,
+                  groupName: msg.groupName,
+                });
+              } catch (e) { /* silent */ }
+              
+              // Handle action type
+              if (blockedCheck.action === "warn") {
+                // If block was already applied (threshold reached), don't send warning too
+                if (wasBlocked) return null;
+                const warnCount = contact ? (contact.warnings || 0) + 1 : 1;
+                const maxWarns = warningsThreshold;
+                const warnMsg = customWarningMsg
+                  ? customWarningMsg.replace('{count}', String(warnCount)).replace('{max}', String(maxWarns)).replace('{word}', blockedCheck.word || '')
+                  : `⚠️ تحذير (${warnCount}/${maxWarns}): رسالتك تحتوي على محتوى غير مسموح به. عند تجاوز الحد سيتم حظرك تلقائياً.`;
+                return warnMsg;
+              }
+              
+              if (blockedCheck.action === "block") {
+                // Delayed block: send notification first, wait configured delay, then real block
+                if (contact) {
+                  const dur = blockDurationSec;
+                  await storage.blockContact(contact.id, `كلمة محظورة (حظر فوري): ${blockedCheck.word}`, dur);
+                  const blockPhone = senderPhone;
+                  const durationText = dur === 0 ? "دائم" : dur >= 86400 ? `${Math.floor(dur / 86400)} يوم` : dur >= 3600 ? `${Math.floor(dur / 3600)} ساعة` : `${Math.ceil(dur / 60)} دقيقة`;
+                  // Send block notification first (if enabled)
+                  if (shouldNotify) {
+                    try {
+                      const notifMsg = customBlockMsg
+                        ? customBlockMsg.replace('{duration}', durationText).replace('{reason}', `كلمة محظورة (${blockedCheck.word})`)
+                        : `🚫 تم حظرك لمدة ${durationText} بسبب مخالفة السياسة.\nالسبب: كلمة محظورة (${blockedCheck.word})\n\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+                      await whatsappService.sendMessage({ to: blockPhone, message: notifMsg });
+                    } catch (e) { /* silent */ }
+                  }
+                  // Delay then apply real WhatsApp block
+                  setTimeout(async () => {
+                    try {
+                      console.log(`[WhatsApp] ⏰ Delayed immediate-block timer fired for ${blockPhone}, applying real block...`);
+                      const blockResult = await whatsappService.blockContact(blockPhone);
+                      console.log(`[WhatsApp] 🔒 Delayed immediate-block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${blockPhone}`);
+                      if (dur > 0) {
+                        whatsappService.scheduleAutoUnblock(blockPhone, dur, async (phone: string) => {
+                          const c = await storage.getContactByPhone(phone);
+                          if (c) await storage.unblockContact(c.id);
+                          emitDataChanged("contacts", "updated");
+                        });
+                      }
+                    } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+                  }, blockDelay);
+                }
+                // Return null — notification already sent directly via sendMessage
+                return null;
+              }
+              
+              // For "delete" action
+              return null;
+            }
+          } catch (blockedError) {
+            console.error("[WhatsApp] Blocked words check error:", (blockedError as Error).message);
+          }
+        }
+        
+        // ===== Check if bot should respond =====
+        let shouldRespond = true;
+        let skipReason = "";
+        
+        if (!botSettings.isActive) {
+          shouldRespond = false;
+          skipReason = "bot_disabled";
+        }
+        
+        // Check message age
+        const messageAge = (Date.now() - msg.timestamp) / 1000;
+        if (shouldRespond && !botSettings.replyToOldMessages && messageAge > botSettings.maxMessageAge) {
+          shouldRespond = false;
+          skipReason = "old_message";
+        }
+        
+        // Check group/private settings
+        if (shouldRespond && msg.isGroup && !botSettings.replyToGroups) {
+          shouldRespond = false;
+          skipReason = "groups_disabled";
+        }
+        
+        if (shouldRespond && !msg.isGroup && !botSettings.replyToPrivate) {
+          shouldRespond = false;
+          skipReason = "private_disabled";
+        }
+        
+        // Check allowed groups
+        if (shouldRespond && msg.isGroup && botSettings.allowedGroups) {
+          const allowedGroupIds = botSettings.allowedGroups.split(",").map(s => s.trim()).filter(Boolean);
+          if (allowedGroupIds.length > 0 && !allowedGroupIds.includes(msg.groupId || "")) {
+            shouldRespond = false;
+            skipReason = "group_not_allowed";
+          }
+        }
+        
+        // Check blocked (already handled above — this is extra safety for ignoreBlockedContacts setting)
+        if (shouldRespond && contact?.isBlocked) {
+          shouldRespond = false;
+          skipReason = "blocked";
+        }
+        
+        // Check new contacts only
+        if (shouldRespond && botSettings.replyToNewContactsOnly && !isNewContact) {
+          shouldRespond = false;
+          skipReason = "existing_contact";
+        }
+        
+        // ===== Process workflow engine FIRST (active sessions & triggers) =====
+        let response: string | null = null;
+        let responseMethod = shouldRespond ? "keyword" : skipReason;
+        
+        if (shouldRespond) {
+          try {
+            const { workflowEngine } = await import("./workflow-engine");
+            const wfResult = await workflowEngine.processIncomingMessage(
+              msg.body, senderPhone, msg.senderName, msg.isGroup, "whatsapp"
+            );
+            if (wfResult && wfResult.response) {
+              response = wfResult.response;
+              responseMethod = "workflow";
+              console.log(`[WhatsApp] 🔄 Workflow response for ${senderPhone}: "${response?.substring(0, 60)}"`);
+              // If the workflow handled the message, skip the keyword engine
+            }
+          } catch (wfError) {
+            console.error("[WhatsApp] Workflow engine error:", (wfError as Error).message);
+          }
+        }
+        
+        // ===== Process keyword engine (only if workflow didn't handle it) =====
+        const keywordResult = (shouldRespond && !response) ? await processKeywordRules(msg.body, msg.isGroup, "whatsapp", senderPhone, msg.mediaType || "text", msg.groupId) : { matched: false };
+        
+        if (keywordResult.matched) {
+          console.log(`[WhatsApp] ✓ Rule: ${keywordResult.rule?.name}`);
+          if (keywordResult.action === "ignore") {
+            responseMethod = "ignore";
+          } else if (keywordResult.action === "block") {
+            responseMethod = "block";
+            // Actually block the contact (DB + real WhatsApp) with configurable settings
+            if (contact) {
+              const spamCfg = await storage.getAntiSpamConfig();
+              const dur = spamCfg.blockDuration || 3600;
+              const kwBlockDelay = ((spamCfg as any).blockDelaySeconds ?? 5) * 1000;
+              const kwShouldNotify = (spamCfg as any).sendBlockNotification !== false;
+              const kwCustomBlockMsg = (spamCfg as any).blockNotificationMessage || null;
+              await storage.blockContact(contact.id, `قاعدة: ${keywordResult.rule?.name || 'auto'}`, dur);
+              const durationText = dur === 0 ? "دائم" : dur >= 86400 ? `${Math.floor(dur / 86400)} يوم` : dur >= 3600 ? `${Math.floor(dur / 3600)} ساعة` : `${Math.ceil(dur / 60)} دقيقة`;
+              if (kwShouldNotify) {
+                try {
+                  const notifMsg = kwCustomBlockMsg
+                    ? kwCustomBlockMsg.replace('{duration}', durationText).replace('{reason}', `قاعدة: ${keywordResult.rule?.name || 'auto'}`)
+                    : `🚫 تم حظرك لمدة ${durationText} بسبب مخالفة القواعد.\nسيتم رفع الحظر تلقائياً بعد انتهاء المدة.`;
+                  await whatsappService.sendMessage({ to: senderPhone, message: notifMsg });
+                } catch (e) { /* silent */ }
+              }
+              setTimeout(async () => {
+                try {
+                  console.log(`[WhatsApp] ⏰ Delayed keyword-rule block timer fired for ${senderPhone}, applying real block...`);
+                  const blockResult = await whatsappService.blockContact(senderPhone);
+                  console.log(`[WhatsApp] 🔒 Keyword-rule block ${blockResult ? 'SUCCESS' : 'FAILED'} for ${senderPhone} (rule: ${keywordResult.rule?.name})`);
+                  if (dur > 0) {
+                    whatsappService.scheduleAutoUnblock(senderPhone, dur, async (phone: string) => {
+                      const c = await storage.getContactByPhone(phone);
+                      if (c) await storage.unblockContact(c.id);
+                      emitDataChanged("contacts", "updated");
+                    });
+                  }
+                } catch (e) { console.error(`[WhatsApp] Delayed block error:`, e); }
+              }, kwBlockDelay);
+              response = null; // notification already sent directly
+            }
+          } else if (keywordResult.action === "notify_admin") {
+            // Send to Telegram admin + optionally reply
+            try {
+              await telegramBot.forwardMessage({
+                messageId: msg.id,
+                senderPhone,
+                senderName: msg.senderName || "Unknown",
+                messageContent: `⚠️ [تصعيد تلقائي - قاعدة: ${keywordResult.rule?.name}]\n\n${msg.body}`,
+                isGroup: msg.isGroup,
+                groupName: msg.groupName,
+              });
+            } catch (e) { console.error("[WhatsApp] Notify admin error:", (e as Error).message); }
+            if (keywordResult.response) {
+              response = keywordResult.response;
+              responseMethod = "notify_admin";
+            }
+          } else if (keywordResult.action === "escalate") {
+            // Escalate: reply + notify admin
+            response = keywordResult.response || null;
+            responseMethod = "escalate";
+            try {
+              await telegramBot.forwardMessage({
+                messageId: msg.id,
+                senderPhone,
+                senderName: msg.senderName || "Unknown",
+                messageContent: `🔴 [تصعيد - قاعدة: ${keywordResult.rule?.name}]\n\n${msg.body}`,
+                isGroup: msg.isGroup,
+                groupName: msg.groupName,
+              });
+            } catch (e) { /* silent */ }
+          } else if (keywordResult.response) {
+            response = keywordResult.response;
+          } else if (keywordResult.action === "forward_ai") {
+            // Forward to AI
+            try {
+              const aiConfig = await storage.getAiConfig();
+              if (aiConfig.isActive) {
+                const aiClient = await getAiClient();
+                const completion = await aiClient.chat.completions.create({
+                  model: aiConfig.model,
+                  messages: [
+                    { role: "system", content: aiConfig.systemPrompt },
+                    { role: "user", content: msg.body },
+                  ],
+                  temperature: parseFloat(aiConfig.temperature),
+                  max_tokens: aiConfig.maxTokens,
+                });
+                response = completion.choices[0]?.message?.content || aiConfig.fallbackResponse;
+                responseMethod = "ai";
+              }
+            } catch (err) {
+              console.error("[WhatsApp] AI error:", (err as Error).message);
+              const aiConfig = await storage.getAiConfig();
+              response = aiConfig.fallbackResponse;
+              responseMethod = "ai_fallback";
+            }
+          }
+        } else if (shouldRespond && isNewContact && botSettings.welcomeEnabled && botSettings.welcomeMessage) {
+          // Send welcome message for new contacts
+          response = botSettings.welcomeMessage;
+          responseMethod = "welcome";
+        } else if (!shouldRespond) {
+          // Log why we skipped responding
+          console.log(`[WhatsApp] ⏭️ No response: ${skipReason}`);
+        }
+        
+        // ALWAYS save message to database (regardless of response)
+        if (botSettings.saveConversations) {
+          const savedMsg = await storage.createMessage({
+            messageId: msg.id,
+            webhookId: "whatsapp-live",
+            senderName: msg.senderName,
+            senderPhone,
+            senderPlatform: "whatsapp",
+            content: msg.body,
+            messageType: msg.mediaType || "text",
+            status: response ? "success" : "no_response",
+            aiResponse: response || undefined,
+            isGroup: msg.isGroup,
+            groupName: msg.groupName,
+            responseMethod,
+            matchedRuleId: keywordResult.rule?.id,
+            conversationId: senderPhone,
+            metadata: msg.hasMedia ? {
+              hasMedia: true,
+              mediaType: msg.mediaType,
+              mediaUrl: msg.mediaUrl,
+              mediaPath: msg.mediaPath,
+              mediaFilename: msg.mediaFilename,
+              mediaMimetype: msg.mediaMimetype,
+            } : undefined,
+          });
+          
+          // Emit real-time event to all connected clients
+          emitNewMessage({
+            id: savedMsg?.id || msg.id,
+            messageId: msg.id,
+            senderName: msg.senderName,
+            senderPhone,
+            content: msg.body,
+            messageType: msg.mediaType || "text",
+            platform: "whatsapp",
+            isGroup: msg.isGroup,
+            groupName: msg.groupName,
+            aiResponse: response,
+            status: response ? "success" : "no_response",
+            responseMethod,
+            createdAt: new Date().toISOString(),
+            metadata: msg.hasMedia ? {
+              hasMedia: true,
+              mediaType: msg.mediaType,
+              mediaUrl: msg.mediaUrl,
+              mediaPath: msg.mediaPath,
+              mediaFilename: msg.mediaFilename,
+              mediaMimetype: msg.mediaMimetype,
+            } : undefined,
+          });
+          
+          // Also emit stats update
+          try {
+            const stats = await storage.getMessageStats();
+            emitStatsUpdate(stats);
+          } catch (e) { /* ignore stats error */ }
+        }
+        
+        // Replace template variables ({{name}}, {{phone}}, etc.) before sending
+        if (response) {
+          const contactName = msg.senderName || contact?.name || senderPhone;
+          response = response
+            .replace(/\{\{name\}\}/gi, contactName)
+            .replace(/\{\{phone\}\}/gi, senderPhone)
+            .replace(/\{\{platform\}\}/gi, "whatsapp")
+            .replace(/\{\{group\}\}/gi, msg.groupName || "")
+            .replace(/\{\{date\}\}/gi, new Date().toLocaleDateString("ar-SA"))
+            .replace(/\{\{time\}\}/gi, new Date().toLocaleTimeString("ar-SA"));
+        }
+
+        // Add typing delay: use rule-specific delay if available, else global bot delay
+        const ruleDelay = keywordResult.matched && (keywordResult as any).replyDelay ? (keywordResult as any).replyDelay : 0;
+        const effectiveDelay = ruleDelay > 0 ? ruleDelay : botSettings.replyDelay;
+        if (response && effectiveDelay > 0) {
+          await new Promise(resolve => setTimeout(resolve, effectiveDelay));
+        }
+        
+        return response;
+      } catch (error) {
+        console.error("[WhatsApp] Handler error:", (error as Error).message);
+        return null;
+      }
+    });
+    
     console.log("✅ Integration routes loaded (WhatsApp, Telegram)");
+    console.log("✅ WhatsApp message handler connected to keyword engine");
   } catch (error) {
     console.log("⚠️ Integration routes not loaded:", (error as Error).message);
   }
+
+  // ═══ Auto-clear expired warnings every 6 hours ═══
+  setInterval(async () => {
+    try {
+      const spamConfig = await storage.getAntiSpamConfig();
+      const expiryDays = (spamConfig as any).warningExpiryDays ?? 7;
+      if (expiryDays <= 0) return;
+      const cutoffDate = new Date(Date.now() - expiryDays * 24 * 60 * 60 * 1000);
+      const result = await db.update(contacts)
+        .set({ warnings: 0, updatedAt: new Date() })
+        .where(and(
+          gt(contacts.warnings, 0),
+          eq(contacts.isBlocked, false),
+          lt(contacts.updatedAt, cutoffDate)
+        ));
+      const cleared = (result as any)[0]?.affectedRows || 0;
+      if (cleared > 0) {
+        console.log(`[AutoClean] 🧹 Cleared expired warnings for ${cleared} contacts (expiry: ${expiryDays} days)`);
+        emitDataChanged("contacts", "updated");
+      }
+    } catch (e) {
+      console.error("[AutoClean] Warning cleanup error:", (e as Error).message);
+    }
+  }, 6 * 60 * 60 * 1000); // Every 6 hours
+  console.log("✅ Auto-clear expired warnings scheduled (every 6 hours)");
+
+  // Initialize Telegram Bot on startup (if configured)
+  (async () => {
+    try {
+      const [telegramConfig] = await db.select().from(telegramConfigTable).limit(1);
+      
+      if (telegramConfig && telegramConfig.isActive && telegramConfig.botToken) {
+        console.log("[Telegram Bot] 🤖 Initializing bot...");
+        await telegramBot.initialize({
+          token: telegramConfig.botToken,
+          adminChatId: telegramConfig.adminChatId || "",
+          isActive: telegramConfig.isActive,
+          adminChatIds: telegramConfig.adminChatIds,
+          enableInlineKeyboards: telegramConfig.enableInlineKeyboards,
+          allowSendToWhatsapp: telegramConfig.allowSendToWhatsapp,
+          allowContactManagement: telegramConfig.allowContactManagement,
+          allowBroadcast: telegramConfig.allowBroadcast,
+        });
+        console.log("[Telegram Bot] ✅ Bot initialized successfully!");
+      } else {
+        console.log("[Telegram Bot] ⚠️ Bot not configured or inactive");
+      }
+    } catch (error) {
+      console.error("[Telegram Bot] ❌ Failed to initialize:", (error as Error).message);
+    }
+  })();
 
   return httpServer;
 }

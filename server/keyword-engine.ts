@@ -11,27 +11,120 @@ export interface MatchResult {
   rule?: KeywordRule;
   response?: string;
   action?: string;
+  replyDelay?: number;
+}
+
+// Cooldown tracker: Map<"ruleId:senderPhone" → lastTriggeredTimestamp>
+const cooldownMap = new Map<string, number>();
+
+// Clean cooldown map periodically (every 10 minutes)
+setInterval(() => {
+  const now = Date.now();
+  cooldownMap.forEach((ts, key) => {
+    if (now - ts > 86400 * 1000) cooldownMap.delete(key);
+  });
+}, 10 * 60 * 1000);
+
+/**
+ * Check if a rule is within its scheduled time window
+ */
+function isWithinSchedule(rule: KeywordRule): boolean {
+  if (!rule.scheduleStart && !rule.scheduleEnd) return true;
+
+  const now = new Date();
+  // Use Asia/Riyadh timezone
+  const timeStr = now.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", timeZone: "Asia/Riyadh" });
+  const [hh, mm] = timeStr.split(":").map(Number);
+  const currentMinutes = hh * 60 + mm;
+
+  // Check day of week
+  if (rule.scheduleDays) {
+    const dayOfWeek = new Date().toLocaleDateString("en-US", { weekday: "long", timeZone: "Asia/Riyadh" });
+    const dayMap: Record<string, number> = { Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6 };
+    const currentDay = dayMap[dayOfWeek] ?? 0;
+    const allowedDays = rule.scheduleDays.split(",").map(d => parseInt(d.trim()));
+    if (!allowedDays.includes(currentDay)) return false;
+  }
+
+  if (rule.scheduleStart && rule.scheduleEnd) {
+    const [sh, sm] = rule.scheduleStart.split(":").map(Number);
+    const [eh, em] = rule.scheduleEnd.split(":").map(Number);
+    const startMin = sh * 60 + sm;
+    const endMin = eh * 60 + em;
+
+    if (startMin <= endMin) {
+      // Same day range (e.g., 09:00 - 17:00)
+      return currentMinutes >= startMin && currentMinutes <= endMin;
+    } else {
+      // Overnight range (e.g., 22:00 - 06:00)
+      return currentMinutes >= startMin || currentMinutes <= endMin;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Check cooldown for a rule + sender combination
+ */
+function checkCooldown(ruleId: number, senderPhone: string, cooldownSeconds: number): boolean {
+  if (cooldownSeconds <= 0) return true;
+  const key = `${ruleId}:${senderPhone}`;
+  const lastTriggered = cooldownMap.get(key);
+  if (!lastTriggered) return true;
+  return (Date.now() - lastTriggered) >= cooldownSeconds * 1000;
+}
+
+function setCooldown(ruleId: number, senderPhone: string): void {
+  cooldownMap.set(`${ruleId}:${senderPhone}`, Date.now());
+}
+
+/**
+ * Pick a random response from ||| separated text
+ */
+function pickRandomResponse(text: string, useRandom: boolean): string {
+  if (!useRandom || !text.includes("|||")) return text;
+  const parts = text.split("|||").map(s => s.trim()).filter(Boolean);
+  if (parts.length === 0) return text;
+  return parts[Math.floor(Math.random() * parts.length)];
 }
 
 /**
  * Check if a message matches a given rule based on match type
  */
 function matchesRule(content: string, rule: KeywordRule): boolean {
-  const value = rule.caseSensitive ? rule.matchValue : rule.matchValue.toLowerCase();
   const text = rule.caseSensitive ? content : content.toLowerCase();
 
   switch (rule.matchType) {
     case "exact":
-      return text === value;
+      // For exact match, check if any value matches exactly (comma-separated)
+      const exactValues = rule.matchValue.split(",").map(v => v.trim());
+      return exactValues.some(value => {
+        const val = rule.caseSensitive ? value : value.toLowerCase();
+        return text === val;
+      });
 
     case "contains":
-      return text.includes(value);
+      // For contains, check if any value is in the text (comma-separated)
+      const containsValues = rule.matchValue.split(",").map(v => v.trim());
+      return containsValues.some(value => {
+        const val = rule.caseSensitive ? value : value.toLowerCase();
+        return val.length > 0 && text.includes(val);
+      });
 
     case "starts_with":
-      return text.startsWith(value);
+      const startsValues = rule.matchValue.split(",").map(v => v.trim());
+      return startsValues.some(value => {
+        const val = rule.caseSensitive ? value : value.toLowerCase();
+        return val.length > 0 && text.startsWith(val);
+      });
 
     case "ends_with":
-      return text.endsWith(value);
+      const endsValues = rule.matchValue.split(",").map(v => v.trim());
+      return endsValues.some(value => {
+        const val = rule.caseSensitive ? value : value.toLowerCase();
+        return val.length > 0 && text.endsWith(val);
+      });
 
     case "regex":
       try {
@@ -56,7 +149,12 @@ function matchesRule(content: string, rule: KeywordRule): boolean {
       return /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(content);
 
     default:
-      return text.includes(value);
+      // Default: treat as contains with comma separation
+      const defaultValues = rule.matchValue.split(",").map(v => v.trim());
+      return defaultValues.some(value => {
+        const val = rule.caseSensitive ? value : value.toLowerCase();
+        return val.length > 0 && text.includes(val);
+      });
   }
 }
 
@@ -67,7 +165,10 @@ function matchesRule(content: string, rule: KeywordRule): boolean {
 export async function processKeywordRules(
   content: string,
   isGroup: boolean,
-  platform?: string
+  platform?: string,
+  senderPhone?: string,
+  messageType?: string,
+  groupId?: string
 ): Promise<MatchResult> {
   try {
     const rules = await storage.getActiveKeywordRules();
@@ -80,16 +181,46 @@ export async function processKeywordRules(
       if (isGroup && !rule.applyToGroups) continue;
       if (!isGroup && !rule.applyToPrivate) continue;
 
+      // Check schedule
+      if (!isWithinSchedule(rule)) continue;
+
+      // Check cooldown
+      if (senderPhone && rule.cooldownSeconds > 0 && !checkCooldown(rule.id, senderPhone, rule.cooldownSeconds)) continue;
+
+      // Check target contacts filter
+      if (rule.targetContacts && senderPhone) {
+        const allowed = rule.targetContacts.split(",").map(s => s.trim()).filter(Boolean);
+        if (allowed.length > 0 && !allowed.some(p => senderPhone.includes(p))) continue;
+      }
+
+      // Check target groups filter
+      if (rule.targetGroups && isGroup && groupId) {
+        const allowedGroups = rule.targetGroups.split(",").map(s => s.trim()).filter(Boolean);
+        if (allowedGroups.length > 0 && !allowedGroups.some(g => groupId.includes(g))) continue;
+      }
+
+      // Check message type filter
+      if (rule.messageTypeFilter) {
+        const allowedTypes = rule.messageTypeFilter.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+        const msgType = (messageType || "text").toLowerCase();
+        if (allowedTypes.length > 0 && !allowedTypes.includes(msgType)) continue;
+      }
+
       // Check if message matches
       if (matchesRule(content, rule)) {
+        // Set cooldown for this sender
+        if (senderPhone) setCooldown(rule.id, senderPhone);
+
         // Increment hit count
         await storage.incrementRuleHitCount(rule.id);
 
         let response: string | undefined;
+        const replyDelay = rule.replyDelay || 0;
 
         switch (rule.action) {
           case "reply_text":
             response = rule.responseText || undefined;
+            if (response) response = pickRandomResponse(response, rule.randomResponses);
             break;
 
           case "reply_template":
@@ -103,8 +234,7 @@ export async function processKeywordRules(
             break;
 
           case "forward_ai":
-            // Return with action = "forward_ai" so the router knows to use AI
-            return { matched: true, rule, action: "forward_ai" };
+            return { matched: true, rule, action: "forward_ai", replyDelay };
 
           case "ignore":
             return { matched: true, rule, action: "ignore" };
@@ -113,16 +243,21 @@ export async function processKeywordRules(
             return { matched: true, rule, action: "block" };
 
           case "escalate":
-            return { matched: true, rule, action: "escalate", response: rule.responseText || "تم تحويل رسالتك للإدارة. سيتم الرد عليك قريباً." };
+            response = rule.responseText || "تم تحويل رسالتك للإدارة. سيتم الرد عليك قريباً.";
+            if (response) response = pickRandomResponse(response, rule.randomResponses);
+            return { matched: true, rule, action: "escalate", response, replyDelay };
 
           case "notify_admin":
-            return { matched: true, rule, action: "notify_admin" };
+            response = rule.responseText || undefined;
+            if (response) response = pickRandomResponse(response, rule.randomResponses);
+            return { matched: true, rule, action: "notify_admin", response, replyDelay };
 
           default:
             response = rule.responseText || undefined;
+            if (response) response = pickRandomResponse(response, rule.randomResponses);
         }
 
-        return { matched: true, rule, response, action: rule.action };
+        return { matched: true, rule, response, action: rule.action, replyDelay };
       }
     }
 

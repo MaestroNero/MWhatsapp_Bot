@@ -5,12 +5,45 @@
 @tailwind utilities;
 
 @layer base {
+  /* Light Mode */
   :root {
     --font-sans: 'Plus Jakarta Sans', sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
 
-    /* Base Dark Mode Palette */
-    --background: 0 0% 4%; /* Very deep black/gray */
+    --background: 0 0% 98%;
+    --foreground: 0 0% 9%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 0 0% 9%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 0 0% 9%;
+
+    --primary: 190 90% 40%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 0 0% 94%;
+    --secondary-foreground: 0 0% 9%;
+
+    --muted: 0 0% 94%;
+    --muted-foreground: 0 0% 45%;
+
+    --accent: 0 0% 94%;
+    --accent-foreground: 0 0% 9%;
+
+    --destructive: 0 84% 55%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 0 0% 88%;
+    --input: 0 0% 88%;
+    --ring: 190 90% 40%;
+
+    --radius: 0.75rem;
+  }
+
+  /* Dark Mode */
+  .dark {
+    --background: 0 0% 4%;
     --foreground: 0 0% 98%;
 
     --card: 0 0% 7%;
@@ -19,7 +52,6 @@
     --popover: 0 0% 7%;
     --popover-foreground: 0 0% 98%;
 
-    /* Primary: Electric Cyan/Blue for tech feel */
     --primary: 190 90% 50%;
     --primary-foreground: 0 0% 4%;
 
@@ -38,14 +70,14 @@
     --border: 0 0% 14%;
     --input: 0 0% 14%;
     --ring: 190 90% 50%;
-
-    --radius: 0.75rem;
   }
 
-  /* Force dark mode globally since design calls for "clean minimal dark mode professional" */
   body {
     @apply bg-background text-foreground antialiased selection:bg-primary/30 selection:text-primary;
     font-family: var(--font-sans);
+  }
+
+  .dark body, body.dark {
     color-scheme: dark;
   }
 
@@ -56,7 +88,7 @@
 
 @layer utilities {
   .glass-panel {
-    @apply bg-card/40 backdrop-blur-xl border border-white/5 shadow-2xl;
+    @apply bg-card/40 backdrop-blur-xl border border-border/50 shadow-2xl;
   }
   
   .subtle-glow {
@@ -69,4 +101,79 @@
   .subtle-glow:hover::after {
     @apply opacity-100;
   }
+
+  /* Hide scrollbar utility */
+  .scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Thin scrollbar utility */
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border)) transparent;
+  }
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background: hsl(var(--border));
+    border-radius: 9999px;
+  }
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--muted-foreground) / 0.3);
+  }
 }
+
+/* Global scrollbar styling */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.3);
+}
+
+/* Smooth scrolling */
+html {
+  scroll-behavior: smooth;
+}
+
+/* Focus visible outline for accessibility */
+*:focus-visible {
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Theme-adaptive overrides for bg-white/X and bg-black/X patterns */
+.dark .bg-white\/5 { background-color: rgba(255,255,255,0.05); }
+.dark .bg-white\/\[0\.02\] { background-color: rgba(255,255,255,0.02); }
+.dark .bg-black\/20 { background-color: rgba(0,0,0,0.2); }
+.dark .bg-black\/30 { background-color: rgba(0,0,0,0.3); }
+.dark .bg-black\/40 { background-color: rgba(0,0,0,0.4); }
+.dark .bg-black\/60 { background-color: rgba(0,0,0,0.6); }
+:root:not(.dark) .bg-white\/5,
+:root:not(.dark) .bg-white\/\[0\.02\] { background-color: rgba(0,0,0,0.03); }
+:root:not(.dark) .bg-black\/20 { background-color: rgba(0,0,0,0.04); }
+:root:not(.dark) .bg-black\/30 { background-color: rgba(0,0,0,0.06); }
+:root:not(.dark) .bg-black\/40 { background-color: rgba(0,0,0,0.08); }
+:root:not(.dark) .bg-black\/60 { background-color: rgba(0,0,0,0.5); }
+:root:not(.dark) .border-white\/5 { border-color: rgba(0,0,0,0.08); }
+:root:not(.dark) .border-white\/10 { border-color: rgba(0,0,0,0.1); }
+:root:not(.dark) .divide-white\/5 > :not([hidden]) ~ :not([hidden]) { border-color: rgba(0,0,0,0.08); }
+:root:not(.dark) .hover\:bg-white\/5:hover { background-color: rgba(0,0,0,0.04); }

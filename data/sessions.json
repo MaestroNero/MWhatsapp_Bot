@@ -1,0 +1,136 @@
+{
+  "sessions": {
+    "427af2fa-1579-4fb1-aa83-73deef8f9dd6-mm5wi9j3": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772862552255
+    },
+    "a1abdef3-09e6-48ee-aa0c-0bd59615dd09-mm5wicmu": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772862556278
+    },
+    "3b3a67bc-1395-4d33-bbe3-e57057b32870-mm5y3vej": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772865239995
+    },
+    "d8fbc094-1cde-4471-a503-7a1f263dd923-mm5yao37": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772865557107
+    },
+    "c0720e1f-5e31-489d-8417-5f9c877a09e8-mm62ti7y": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772873154430
+    },
+    "812b5c13-2bd6-4b43-a5f6-b3e713e3ddcc-mm62tnva": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772873161750
+    },
+    "35c7cf24-9d94-47d7-8105-0d7e7acfbecf-mm62tq4d": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772873164669
+    },
+    "2db02576-9c7a-4016-b611-81a1f4047b7e-mm62xamw": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772873331224
+    },
+    "bf3642e4-8005-44fa-8e4d-7b752f2dd3d0-mm6398b2": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772873888078
+    },
+    "2694b90f-eca8-456e-882f-12633abfe31d-mm63sjyh": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772874789641
+    },
+    "4a788d72-3626-4ef1-8eb9-a49058fac35f-mm654zj0": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772877049308
+    },
+    "b7c77288-0b8b-4fdb-8a22-ffd90fa7df3c-mm65df97": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772877442939
+    },
+    "e7551c17-ad93-4c2b-870d-86274d6ea87f-mm65dhh1": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772877445813
+    },
+    "1887d694-e527-4c35-9400-826e2ae70366-mm65sesc": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772878142173
+    },
+    "c2580806-8420-4460-9c4f-e03fc89268b1-mm65stsc": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772878161612
+    },
+    "d22dd385-57e0-4eb1-877e-1bce7c95a8b2-mm68kra2": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772882823962
+    },
+    "bcf56900-077e-4d01-af91-ac7c0b96e22f-mm69477p": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772883731077
+    },
+    "a310bcbc-1c40-4836-9012-b32619e1ce11-mm69cp12": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772884127414
+    },
+    "a2cc3a95-262a-44ab-adca-57c2dd7632a9-mm6ipwfg": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772899860076
+    },
+    "dbb81404-1aef-4fb2-852d-33bc3b7de405-mm6j7q4h": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1772900691713
+    },
+    "5cc59bc2-b7e1-4d12-b2ef-44b5eddcb881-mm9u8u4j": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1773100617859
+    },
+    "33acf07f-b6d0-48cf-84d0-7c02ec96bca1-mm9u90ja": {
+      "userId": 1,
+      "role": "super_admin",
+      "username": "admin",
+      "expiresAt": 1773100626166
+    }
+  }
+}
