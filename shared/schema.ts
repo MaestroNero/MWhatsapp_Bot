@@ -1,3 +1,34 @@
+/**
+ * NexusFlow - Database Schema (Drizzle ORM + MySQL)
+ * ===================================================
+ * الإصدار: 2.1.0
+ * عدد الجداول: 22
+ *
+ * قائمة الجداول:
+ *  1.  users                - المستخدمون والصلاحيات
+ *  2.  audit_log            - سجل الأحداث والمراجعة
+ *  3.  messages             - الرسائل الواردة والصادرة
+ *  4.  contacts             - جهات الاتصال
+ *  5.  groups_table         - مجموعات WhatsApp
+ *  6.  keyword_rules        - قواعد الكلمات المفتاحية
+ *  7.  templates            - قوالب الردود
+ *  8.  blocked_words        - الكلمات المحظورة
+ *  9.  violations           - سجل المخالفات
+ *  10. ai_config            - إعدادات الذكاء الاصطناعي
+ *  11. anti_spam_config     - إعدادات مكافحة الإسبام
+ *  12. whatsapp_sessions    - جلسات WhatsApp
+ *  13. telegram_config      - إعدادات بوت Telegram (25 حقل)
+ *  14. telegram_forward_log - سجل تحويلات Telegram
+ *  15. scheduled_messages   - الرسائل المجدولة
+ *  16. auto_reply_schedule  - جدولة الردود التلقائية
+ *  17. bot_settings         - إعدادات البوت العامة
+ *  18. workflows            - تدفقات المحادثة
+ *  19. workflow_steps       - خطوات التدفق
+ *  20. workflow_sessions    - جلسات التدفق النشطة
+ *  21. products             - المنتجات
+ *  22. orders               - الطلبات
+ */
+
 import { mysqlTable, varchar, timestamp, boolean, int, json, text, index } from "drizzle-orm/mysql-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
