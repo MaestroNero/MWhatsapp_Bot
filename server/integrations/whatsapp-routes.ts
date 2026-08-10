@@ -3,7 +3,7 @@
  * Handles WhatsApp connection, QR code, and messaging
  */
 
-import { Router, Request, Response } from "express";
+import { Router, Request, Response, NextFunction } from "express";
 import { whatsappService, WhatsAppMessage } from "./whatsapp";
 import { storage } from "../storage";
 import { wsEvents } from "../websocket";
@@ -13,6 +13,18 @@ let activeBroadcast: { aborted: boolean; paused: boolean; id: string } | null = 
 
 const router = Router();
 
+const roleRank: Record<string, number> = { super_admin: 4, admin: 3, moderator: 2, viewer: 1 };
+
+function requireRole(minRole: string) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const role = (req as any).user?.role || "viewer";
+    if ((roleRank[role] || 0) < (roleRank[minRole] || 0)) {
+      return res.status(403).json({ message: "لا تملك صلاحية لهذا الإجراء" });
+    }
+    next();
+  };
+}
+
 // Store for SSE clients
 const sseClients: Set<Response> = new Set();
 
@@ -20,7 +32,7 @@ const sseClients: Set<Response> = new Set();
  * GET /api/whatsapp/status
  * Get current WhatsApp connection status
  */
-router.get("/status", (req: Request, res: Response) => {
+router.get("/status", requireRole("moderator"), (req: Request, res: Response) => {
   const status = whatsappService.getStatus();
   res.json(status);
 });
@@ -29,7 +41,7 @@ router.get("/status", (req: Request, res: Response) => {
  * GET /api/whatsapp/qr
  * Get QR code for authentication (SSE stream)
  */
-router.get("/qr", (req: Request, res: Response) => {
+router.get("/qr", requireRole("moderator"), (req: Request, res: Response) => {
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
@@ -107,7 +119,7 @@ router.get("/qr", (req: Request, res: Response) => {
  * POST /api/whatsapp/connect
  * Initialize WhatsApp connection
  */
-router.post("/connect", async (req: Request, res: Response) => {
+router.post("/connect", requireRole("moderator"), async (req: Request, res: Response) => {
   try {
     const status = whatsappService.getStatus();
 
@@ -130,7 +142,7 @@ router.post("/connect", async (req: Request, res: Response) => {
  * POST /api/whatsapp/disconnect
  * Disconnect WhatsApp
  */
-router.post("/disconnect", async (req: Request, res: Response) => {
+router.post("/disconnect", requireRole("moderator"), async (req: Request, res: Response) => {
   try {
     await whatsappService.logout();
     res.json({ success: true, message: "Disconnected" });
@@ -143,7 +155,7 @@ router.post("/disconnect", async (req: Request, res: Response) => {
  * POST /api/whatsapp/restart
  * Restart WhatsApp connection
  */
-router.post("/restart", async (req: Request, res: Response) => {
+router.post("/restart", requireRole("moderator"), async (req: Request, res: Response) => {
   try {
     await whatsappService.restart();
     res.json({ success: true, message: "Restarting..." });
@@ -156,7 +168,7 @@ router.post("/restart", async (req: Request, res: Response) => {
  * POST /api/whatsapp/sync-chats
  * Sync existing WhatsApp chats into the database so they appear in conversations
  */
-router.post("/sync-chats", async (req: Request, res: Response) => {
+router.post("/sync-chats", requireRole("moderator"), async (req: Request, res: Response) => {
   try {
     const limit = parseInt(req.query.limit as string) || 60;
     const result = await whatsappService.syncChatsToDb(limit);
@@ -170,7 +182,7 @@ router.post("/sync-chats", async (req: Request, res: Response) => {
  * POST /api/whatsapp/refresh-qr
  * Force-generate a new QR code without clearing session
  */
-router.post("/refresh-qr", async (req: Request, res: Response) => {
+router.post("/refresh-qr", requireRole("moderator"), async (req: Request, res: Response) => {
   try {
     whatsappService.refreshQR().catch((error) => {
       console.error("[WhatsApp Route] Refresh QR error:", error);
@@ -185,7 +197,7 @@ router.post("/refresh-qr", async (req: Request, res: Response) => {
  * POST /api/whatsapp/send
  * Send a message (with optional base64 media)
  */
-router.post("/send", async (req: Request, res: Response) => {
+router.post("/send", requireRole("moderator"), async (req: Request, res: Response) => {
   try {
     const { to, message, mediaUrl, mediaType, caption, mediaBase64, mediaMimetype, mediaFilename } = req.body;
 
@@ -195,8 +207,8 @@ router.post("/send", async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: "Missing 'to' or 'message'" });
     }
 
-    // Block sending to status@broadcast — would create a WhatsApp Status instead of a DM
-    if (to === "status@broadcast" || to?.includes("@broadcast") || to?.includes("@lid")) {
+    // Block ONLY WhatsApp Status/Story — @lid is a normal private chat ID
+    if (to === "status@broadcast" || to?.includes("@broadcast")) {
       return res.status(400).json({ success: false, error: "لا يمكن إرسال رسالة إلى الحالة/Status" });
     }
 
@@ -208,6 +220,10 @@ router.post("/send", async (req: Request, res: Response) => {
 
     // Attach media — prefer base64, fallback to URL
     if (mediaBase64 && mediaMimetype) {
+      // Cap ~16MB decoded ≈ ~22MB base64 to avoid memory DoS
+      if (String(mediaBase64).length > 22 * 1024 * 1024) {
+        return res.status(413).json({ success: false, error: "حجم الملف أكبر من المسموح (16MB)" });
+      }
       sendOptions.mediaBase64 = mediaBase64;
       sendOptions.mediaMimetype = mediaMimetype;
       sendOptions.mediaFilename = mediaFilename;
@@ -221,15 +237,46 @@ router.post("/send", async (req: Request, res: Response) => {
 
     const result = await whatsappService.sendMessage(sendOptions);
 
-    // Determine if this was a media message
-    const hasMedia = !!(mediaBase64 || mediaUrl);
+    // Determine if this was a media message — persist a local copy for UI
+    let savedMediaMeta: any = undefined;
+    if (mediaBase64 && mediaMimetype) {
+      try {
+        const fs = await import("fs");
+        const path = await import("path");
+        const MEDIA_DIR = path.resolve("./data/media");
+        if (!fs.existsSync(MEDIA_DIR)) fs.mkdirSync(MEDIA_DIR, { recursive: true });
+        const ext = (mediaMimetype.split("/")[1] || "bin").split(";")[0].replace("jpeg", "jpg");
+        const filename = `out_${Date.now()}.${ext}`;
+        fs.writeFileSync(path.join(MEDIA_DIR, filename), Buffer.from(mediaBase64, "base64"));
+        savedMediaMeta = {
+          hasMedia: true,
+          mediaType: mediaType || mediaMimetype.split("/")[0] || "document",
+          mediaUrl: `/api/media/${filename}`,
+          mediaPath: filename,
+          mediaFilename: mediaFilename || filename,
+          mediaMimetype,
+        };
+      } catch (e) {
+        console.warn("[WhatsApp Route] Failed to mirror outbound media:", (e as Error).message);
+      }
+    } else if (mediaUrl) {
+      savedMediaMeta = {
+        hasMedia: true,
+        mediaType: mediaType || "document",
+        mediaUrl,
+        mediaFilename: mediaFilename || "file",
+      };
+    }
+
+    const hasMedia = !!savedMediaMeta;
 
     // Save outgoing message to database
     if (result) {
       try {
         const { storage } = await import("../storage");
-        const senderPhone = to.replace("@c.us", "").replace("@g.us", "");
-        const isGroup = to.includes("@g.us");
+        const chatId = to.includes("@") ? to : `${to}@c.us`;
+        const senderPhone = chatId.replace(/@.*/, "");
+        const isGroup = chatId.includes("@g.us");
         const savedMsg = await storage.createMessage({
           messageId: `out-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           webhookId: "manual",
@@ -237,11 +284,13 @@ router.post("/send", async (req: Request, res: Response) => {
           senderPhone,
           senderPlatform: "whatsapp",
           content: message || (hasMedia ? `[${mediaFilename || "ملف"}]` : ""),
-          messageType: hasMedia ? (mediaType || "media") : "text",
+          messageType: hasMedia ? (mediaType || savedMediaMeta.mediaType || "media") : "text",
           status: "sent",
           responseMethod: "manual",
           direction: "outbound",
           isGroup,
+          conversationId: chatId,
+          metadata: savedMediaMeta,
         });
 
         // Update contact lastMessageAt so conversation sort stays fresh
@@ -265,19 +314,23 @@ router.post("/send", async (req: Request, res: Response) => {
 
         // Emit via WebSocket so other tabs see it in real-time
         if (savedMsg) {
-          const { emitNewMessage } = await import("../websocket");
+          const { emitNewMessage, emitDataChanged } = await import("../websocket");
           emitNewMessage({
             id: savedMsg.id,
             messageId: savedMsg.messageId,
             senderName: "أنت",
             senderPhone: savedMsg.senderPhone || senderPhone,
-            content: message,
+            content: message || (hasMedia ? `[${mediaFilename || "ملف"}]` : ""),
+            messageType: hasMedia ? (mediaType || "media") : "text",
             platform: "whatsapp",
             isGroup,
             status: "sent",
             direction: "outbound",
+            conversationId: chatId,
             createdAt: new Date().toISOString(),
+            metadata: savedMediaMeta,
           });
+          emitDataChanged("whatsapp-chats", "updated");
         }
       } catch (e) {
         console.error("[WhatsApp] Failed to save outgoing message:", e);
@@ -300,7 +353,7 @@ router.post("/send", async (req: Request, res: Response) => {
  * POST /api/whatsapp/send-group
  * Send a message to a group
  */
-router.post("/send-group", async (req: Request, res: Response) => {
+router.post("/send-group", requireRole("moderator"), async (req: Request, res: Response) => {
   try {
     const { groupId, message } = req.body;
 
@@ -318,23 +371,67 @@ router.post("/send-group", async (req: Request, res: Response) => {
 
 /**
  * GET /api/whatsapp/chats
- * Get all chats
+ * WhatsApp Web style chat list
  */
-router.get("/chats", async (req: Request, res: Response) => {
+router.get("/chats", requireRole("moderator"), async (req: Request, res: Response) => {
   try {
-    const chats = await whatsappService.getChats();
-
-    const formattedChats = chats.map((chat: any) => ({
-      id: chat.id._serialized,
-      name: chat.name,
-      isGroup: chat.isGroup,
-      unreadCount: chat.unreadCount,
-      timestamp: chat.timestamp,
-    }));
-
-    res.json(formattedChats);
+    if (!whatsappService.getStatus().isReady) {
+      return res.status(503).json({ error: "WhatsApp not connected", chats: [] });
+    }
+    const chats = await whatsappService.listChatsForUi();
+    res.json(chats);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: error.message, chats: [] });
+  }
+});
+
+/**
+ * GET /api/whatsapp/chats/:chatId/messages
+ * Load per-chat history via fetchMessages
+ */
+router.get("/chats/:chatId/messages", requireRole("moderator"), async (req: Request, res: Response) => {
+  try {
+    if (!whatsappService.getStatus().isReady) {
+      return res.status(503).json({ error: "WhatsApp not connected", messages: [], hasMore: false });
+    }
+    const chatId = decodeURIComponent(String(req.params.chatId));
+    const limit = req.query.limit ? Number(req.query.limit) : 50;
+    const before = typeof req.query.before === "string" ? req.query.before : undefined;
+    const result = await whatsappService.fetchChatMessages(chatId, { limit, before });
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message, messages: [], hasMore: false });
+  }
+});
+
+/**
+ * POST /api/whatsapp/chats/:chatId/seen
+ * Mark chat as read on WhatsApp
+ */
+router.post("/chats/:chatId/seen", requireRole("moderator"), async (req: Request, res: Response) => {
+  try {
+    const chatId = decodeURIComponent(String(req.params.chatId));
+    const ok = await whatsappService.markChatSeen(chatId);
+    res.json({ success: ok });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * POST /api/whatsapp/messages/:messageId/media
+ * Download & attach media for a message that arrived without a local file
+ */
+router.post("/messages/:messageId/media", requireRole("moderator"), async (req: Request, res: Response) => {
+  try {
+    const messageId = decodeURIComponent(String(req.params.messageId));
+    const meta = await whatsappService.ensureMessageMedia(messageId);
+    if (!meta?.mediaUrl) {
+      return res.status(404).json({ success: false, error: "تعذر تحميل الوسائط" });
+    }
+    res.json({ success: true, metadata: meta });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
   }
 });
 
@@ -342,7 +439,7 @@ router.get("/chats", async (req: Request, res: Response) => {
  * GET /api/whatsapp/groups
  * Get all groups
  */
-router.get("/groups", async (req: Request, res: Response) => {
+router.get("/groups", requireRole("moderator"), async (req: Request, res: Response) => {
   try {
     const groups = await whatsappService.getGroups();
 
@@ -362,7 +459,7 @@ router.get("/groups", async (req: Request, res: Response) => {
  * POST /api/whatsapp/broadcast
  * Send broadcast message to multiple contacts
  */
-router.post("/broadcast", async (req: Request, res: Response) => {
+router.post("/broadcast", requireRole("moderator"), async (req: Request, res: Response) => {
   try {
     const { contacts, message, mediaUrl, delayBetweenMessages } = req.body;
 
@@ -482,7 +579,7 @@ router.post("/broadcast", async (req: Request, res: Response) => {
  * POST /api/whatsapp/broadcast/pause
  * Pause active broadcast
  */
-router.post("/broadcast/pause", (req: Request, res: Response) => {
+router.post("/broadcast/pause", requireRole("moderator"), (req: Request, res: Response) => {
   if (activeBroadcast) {
     activeBroadcast.paused = true;
     wsEvents.emit("broadcast:progress", { broadcastId: activeBroadcast.id, status: "paused" });
@@ -496,7 +593,7 @@ router.post("/broadcast/pause", (req: Request, res: Response) => {
  * POST /api/whatsapp/broadcast/resume
  * Resume paused broadcast
  */
-router.post("/broadcast/resume", (req: Request, res: Response) => {
+router.post("/broadcast/resume", requireRole("moderator"), (req: Request, res: Response) => {
   if (activeBroadcast) {
     activeBroadcast.paused = false;
     wsEvents.emit("broadcast:progress", { broadcastId: activeBroadcast.id, status: "resumed" });
@@ -510,7 +607,7 @@ router.post("/broadcast/resume", (req: Request, res: Response) => {
  * POST /api/whatsapp/broadcast/abort
  * Abort active broadcast
  */
-router.post("/broadcast/abort", (req: Request, res: Response) => {
+router.post("/broadcast/abort", requireRole("moderator"), (req: Request, res: Response) => {
   if (activeBroadcast) {
     activeBroadcast.aborted = true;
     activeBroadcast.paused = false;
@@ -534,8 +631,8 @@ export function setupWhatsAppHandler(processMessage: (msg: WhatsAppMessage) => P
       // Process message and get response
       const response = await processMessage(msg);
 
-      // Send response if any — but NEVER to status@broadcast or @lid
-      if (response && msg.from !== "status@broadcast" && !msg.from?.includes("@broadcast") && !msg.from?.includes("@lid")) {
+      // Send response if any — never to status@broadcast
+      if (response && msg.from !== "status@broadcast" && !msg.from?.includes("@broadcast")) {
         await whatsappService.sendMessage({
           to: msg.from,
           message: response,

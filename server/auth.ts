@@ -38,12 +38,14 @@ export function loadSessions() {
   }
 }
 
-/** Save sessions to file */
+/** Save sessions to file (atomic write to avoid corruption under concurrent logins) */
 export function saveSessions() {
   try {
     const dir = path.dirname(SESSIONS_FILE);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(sessionsData, null, 2));
+    const tmp = `${SESSIONS_FILE}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(sessionsData, null, 2));
+    fs.renameSync(tmp, SESSIONS_FILE);
   } catch (err) {
     console.error("Failed to save sessions:", err);
   }
@@ -51,6 +53,7 @@ export function saveSessions() {
 
 /** Get a session by token */
 export function getSession(token: string): SessionData | undefined {
+  if (!isTokenIntegrityValid(token)) return undefined;
   return sessionsData.sessions[token];
 }
 
@@ -71,9 +74,29 @@ export function deleteSession(token: string) {
   saveSessions();
 }
 
-/** Generate a cryptographically random token */
+/** Generate a cryptographically random token, HMAC-tagged with SESSION_SECRET when set */
 export function generateToken(): string {
-  return crypto.randomUUID() + "-" + Date.now().toString(36);
+  const raw = crypto.randomUUID() + "-" + Date.now().toString(36);
+  const secret = process.env.SESSION_SECRET;
+  if (!secret) return raw;
+  const sig = crypto.createHmac("sha256", secret).update(raw).digest("hex").slice(0, 24);
+  return `${raw}.${sig}`;
+}
+
+/** Validate token signature when SESSION_SECRET is configured */
+export function isTokenIntegrityValid(token: string): boolean {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret) return true;
+  const idx = token.lastIndexOf(".");
+  if (idx <= 0) return false;
+  const raw = token.slice(0, idx);
+  const sig = token.slice(idx + 1);
+  const expected = crypto.createHmac("sha256", secret).update(raw).digest("hex").slice(0, 24);
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  } catch {
+    return false;
+  }
 }
 
 // Initialize sessions on module load
@@ -88,7 +111,7 @@ export function authMiddleware(requiredRole?: string) {
     if (!token) return res.status(401).json({ message: "غير مصرح - يرجى تسجيل الدخول" });
 
     const session = sessionsData.sessions[token];
-    if (!session || session.expiresAt < Date.now()) {
+    if (!session || session.expiresAt < Date.now() || !isTokenIntegrityValid(token)) {
       delete sessionsData.sessions[token];
       saveSessions();
       return res.status(401).json({ message: "انتهت الجلسة - يرجى تسجيل الدخول مجدداً" });

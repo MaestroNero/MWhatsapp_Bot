@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { Link } from "wouter";
 
 // ─── Skeleton ───
 function SkeletonPulse({ className }: { className?: string }) {
@@ -148,77 +149,18 @@ export default function SettingsPage() {
         <AnimatePresence mode="wait">
           {tab === "ai" && (
             <motion.div key="ai" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }}>
-              {loadingAi || !aiForm ? <SettingsSkeleton /> : (
-                <div className="bg-card/40 border border-white/10 rounded-2xl overflow-hidden">
-                  <div className="p-4 sm:p-6 border-b border-white/10 flex items-center justify-between">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 bg-purple-500/10 rounded-xl flex items-center justify-center">
-                        <Bot className="w-5 h-5 text-purple-400" />
-                      </div>
-                      <div>
-                        <h3 className="font-semibold">إعدادات الذكاء الاصطناعي</h3>
-                        <p className="text-xs text-muted-foreground">تكوين نموذج GPT وسلوك الرد</p>
-                      </div>
-                    </div>
-                    <label className="flex items-center gap-2">
-                      <ToggleSwitch checked={aiForm.isActive} onChange={v => setAiForm({ ...aiForm, isActive: v })} />
-                      <span className={`text-xs font-medium ${aiForm.isActive ? "text-green-400" : "text-red-400"}`}>
-                        {aiForm.isActive ? "مفعّل" : "متوقف"}
-                      </span>
-                    </label>
-                  </div>
-                  <div className="p-4 sm:p-6 space-y-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-sm font-medium flex items-center gap-1.5 mb-1.5">
-                          <Cpu className="w-3.5 h-3.5 text-muted-foreground" /> الموديل
-                        </label>
-                        <select value={aiForm.model} onChange={e => setAiForm({ ...aiForm, model: e.target.value })}
-                          className="w-full bg-black/20 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none">
-                          <option value="gpt-4o-mini">GPT-4o Mini (سريع)</option>
-                          <option value="gpt-4o">GPT-4o (دقيق)</option>
-                          <option value="gpt-4-turbo">GPT-4 Turbo</option>
-                          <option value="gpt-3.5-turbo">GPT-3.5 Turbo</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-sm font-medium flex items-center gap-1.5 mb-1.5">
-                          <Sliders className="w-3.5 h-3.5 text-muted-foreground" /> الحد الأقصى للتوكنز
-                        </label>
-                        <input type="number" value={aiForm.maxTokens} onChange={e => setAiForm({ ...aiForm, maxTokens: Number(e.target.value) })}
-                          className="w-full bg-black/20 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none" />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="text-sm font-medium flex items-center gap-1.5 mb-1.5">
-                        <MessageSquare className="w-3.5 h-3.5 text-muted-foreground" /> System Prompt
-                      </label>
-                      <textarea value={aiForm.systemPrompt} onChange={e => setAiForm({ ...aiForm, systemPrompt: e.target.value })} rows={4}
-                        className="w-full bg-black/20 border border-white/10 rounded-xl px-3 py-2.5 text-sm resize-none focus:border-primary/50 focus:outline-none" />
-                    </div>
-                    <div>
-                      <label className="text-sm font-medium flex items-center gap-1.5 mb-1.5">
-                        <Shield className="w-3.5 h-3.5 text-muted-foreground" /> رسالة الفشل الاحتياطية
-                      </label>
-                      <input value={aiForm.fallbackResponse} onChange={e => setAiForm({ ...aiForm, fallbackResponse: e.target.value })}
-                        className="w-full bg-black/20 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-primary/50 focus:outline-none" />
-                    </div>
-                    <button onClick={saveAi} disabled={updateAi.isPending}
-                      className={`px-6 py-2.5 rounded-xl flex items-center gap-2 text-sm font-medium transition-all ${
-                        saveStatus === "saved" ? "bg-green-600 text-white" : "bg-primary text-primary-foreground hover:bg-primary/90"
-                      }`}>
-                      {saveStatus === "saving" ? (
-                        <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      ) : saveStatus === "saved" ? (
-                        <Check className="w-4 h-4" />
-                      ) : (
-                        <Save className="w-4 h-4" />
-                      )}
-                      {saveStatus === "saving" ? "جاري الحفظ..." : saveStatus === "saved" ? "تم الحفظ!" : "حفظ"}
-                    </button>
-                  </div>
+              <div className="bg-card/40 border border-white/10 rounded-2xl p-6 sm:p-8 text-center space-y-4">
+                <div className="w-14 h-14 mx-auto bg-purple-500/10 rounded-2xl flex items-center justify-center">
+                  <Bot className="w-7 h-7 text-purple-400" />
                 </div>
-              )}
+                <h3 className="font-semibold text-lg">إدارة وكلاء الذكاء الاصطناعي</h3>
+                <p className="text-sm text-muted-foreground max-w-md mx-auto">
+                  تم توحيد إعدادات AI في صفحة وكلاء AI لتجنب التكرار وتضارب الإعدادات.
+                </p>
+                <Link href="/ai-agents" className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium">
+                  فتح وكلاء AI
+                </Link>
+              </div>
             </motion.div>
           )}
 

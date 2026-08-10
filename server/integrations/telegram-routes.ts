@@ -3,42 +3,33 @@
  */
 
 import { Router, Request, Response } from "express";
-import { telegramBot } from "./telegram-bot";
+import { telegramBotEnhanced as telegramBot } from "./telegram-bot-enhanced";
 
 const router = Router();
 
 /**
  * GET /api/telegram/status
- * Get bot status
+ * Runtime status from the live bot singleton (DB-backed config)
  */
 router.get("/status", (req: Request, res: Response) => {
-  res.json({
-    isActive: telegramBot.isActive(),
-    hasToken: !!process.env.TELEGRAM_BOT_TOKEN,
-    hasAdminId: !!process.env.TELEGRAM_ADMIN_CHAT_ID,
-  });
+  res.json(telegramBot.getRuntimeStatus());
 });
 
 /**
  * POST /api/telegram/start
- * Start the bot
+ * Start the bot using DB config (reload + initialize)
  */
 router.post("/start", async (req: Request, res: Response) => {
   try {
-    const token = process.env.TELEGRAM_BOT_TOKEN;
-    const adminChatId = process.env.TELEGRAM_ADMIN_CHAT_ID;
-
-    if (!token) {
-      return res.status(400).json({ success: false, error: "TELEGRAM_BOT_TOKEN not configured" });
+    await telegramBot.reloadConfig();
+    if (!telegramBot.isActive()) {
+      return res.status(400).json({
+        success: false,
+        error: "فعّل isActive واحفظ التوكن من إعدادات تيليجرام أولاً",
+        ...telegramBot.getRuntimeStatus(),
+      });
     }
-
-    await telegramBot.initialize({
-      token,
-      adminChatId: adminChatId || "",
-      isActive: true,
-    });
-
-    res.json({ success: true, message: "Bot started" });
+    res.json({ success: true, message: "Bot started", ...telegramBot.getRuntimeStatus() });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -103,7 +94,7 @@ router.get("/stats", async (req: Request, res: Response) => {
       messagesToday: stats.today || 0,
       messagesTotal: stats.total || 0,
       commandsUsed: 0, // TODO: Track command usage
-      lastActive: stats.lastActive || null,
+      lastActive: null,
       successRate: stats.total ? Math.round((stats.success / stats.total) * 100) : 0,
     });
   } catch (error: any) {

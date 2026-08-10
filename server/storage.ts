@@ -32,8 +32,10 @@ export function hashPassword(password: string): string {
 export function verifyPassword(password: string, stored: string): boolean {
   const [salt, hash] = stored.split(":");
   if (!salt || !hash) return false;
-  const verify = crypto.scryptSync(password, salt, 64).toString("hex");
-  return hash === verify;
+  const verify = crypto.scryptSync(password, salt, 64);
+  const hashBuf = Buffer.from(hash, "hex");
+  if (hashBuf.length !== verify.length) return false;
+  return crypto.timingSafeEqual(hashBuf, verify);
 }
 
 // ========================
@@ -86,10 +88,18 @@ export class DatabaseStorage {
   }
 
   // --- MESSAGES ---
-  async getMessages(filters?: { platform?: string; status?: string; search?: string; limit?: number; offset?: number }) {
+  async getMessages(filters?: {
+    platform?: string;
+    status?: string;
+    search?: string;
+    conversationId?: string;
+    limit?: number;
+    offset?: number;
+  }) {
     const conditions: any[] = [];
     if (filters?.platform) conditions.push(eq(messages.senderPlatform, filters.platform));
     if (filters?.status) conditions.push(eq(messages.status, filters.status));
+    if (filters?.conversationId) conditions.push(eq(messages.conversationId, filters.conversationId));
     if (filters?.search) conditions.push(or(
       like(messages.content, `%${filters.search}%`),
       like(messages.senderName, `%${filters.search}%`)
@@ -97,7 +107,7 @@ export class DatabaseStorage {
 
     let query = db.select().from(messages);
     if (conditions.length > 0) query = query.where(and(...conditions)) as any;
-    return query.orderBy(desc(messages.createdAt)).limit(filters?.limit || 100).offset(filters?.offset || 0);
+    return query.orderBy(desc(messages.createdAt)).limit(Math.min(filters?.limit || 100, 500)).offset(filters?.offset || 0);
   }
 
   async getMessage(id: number) {
@@ -862,6 +872,19 @@ export class DatabaseStorage {
     return s;
   }
 
+  async cancelActiveSessionsForPhone(phone: string) {
+    await db.update(workflowSessions)
+      .set({ status: "cancelled", completedAt: new Date(), lastActivityAt: new Date() })
+      .where(and(
+        eq(workflowSessions.phone, phone),
+        or(
+          eq(workflowSessions.status, "active"),
+          eq(workflowSessions.status, "waiting_reply"),
+          eq(workflowSessions.status, "waiting_approval"),
+        )
+      ));
+  }
+
   async getWorkflowSession(id: number) {
     const [s] = await db.select().from(workflowSessions).where(eq(workflowSessions.id, id));
     return s;
@@ -972,16 +995,25 @@ export class DatabaseStorage {
 
   // --- SEED ADMIN ---
   async seedAdmin() {
+    // Never auto-seed default credentials — use scripts/bootstrap-admin.ts (or ALLOW_DEFAULT_ADMIN_SEED + DEFAULT_ADMIN_PASSWORD)
+    if (process.env.ALLOW_DEFAULT_ADMIN_SEED !== "true") {
+      return;
+    }
     const existing = await this.getUserByUsername("admin");
     if (!existing) {
+      const defaultPassword = process.env.DEFAULT_ADMIN_PASSWORD;
+      if (!defaultPassword || defaultPassword === "admin123" || defaultPassword.length < 8) {
+        console.error("❌ Refusing to seed admin: set a strong DEFAULT_ADMIN_PASSWORD (≥8, not admin123)");
+        return;
+      }
       await this.createUser({
         username: "admin",
-        password: "admin123",
+        password: defaultPassword,
         displayName: "المدير العام",
         role: "super_admin",
         isActive: true,
       });
-      console.log("✅ Default admin created (admin / admin123)");
+      console.log("✅ Default admin created from DEFAULT_ADMIN_PASSWORD");
     }
   }
 

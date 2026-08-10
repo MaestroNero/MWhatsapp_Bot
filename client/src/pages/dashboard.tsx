@@ -6,6 +6,7 @@
 import { Layout } from "@/components/layout";
 import { useMessages, useMessageStats, useRules, useContacts, useViolations, usePenalizedContacts } from "@/hooks/use-api";
 import { useWebSocket } from "@/hooks/use-websocket";
+import { useWhatsApp } from "@/hooks/use-whatsapp";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity, Inbox, MessageSquare, Users, Zap, Shield, CheckCircle, XCircle, Clock,
@@ -20,18 +21,6 @@ import { Link } from "wouter";
 /* ═══════════════════════════════════════════ */
 /*  Hooks                                      */
 /* ═══════════════════════════════════════════ */
-function useWhatsAppStatus() {
-  return useQuery({
-    queryKey: ["whatsapp-status"],
-    queryFn: async () => {
-      const res = await fetch("/api/whatsapp/status", { credentials: "include" });
-      if (!res.ok) return { isReady: false, connectionState: "disconnected" };
-      return res.json();
-    },
-    refetchInterval: 5000,
-  });
-}
-
 function useBotSettings() {
   return useQuery({
     queryKey: ["bot-settings"],
@@ -111,7 +100,7 @@ export default function Dashboard() {
   const { data: rules = [] } = useRules();
   const { data: contacts = [] } = useContacts();
   const { data: violations = [] } = useViolations();
-  const { data: whatsappStatus } = useWhatsAppStatus();
+  const { status: whatsappStatus } = useWhatsApp();
   const { data: botSettings } = useBotSettings();
   const { data: penalizedContacts = [] } = usePenalizedContacts();
   const queryClient = useQueryClient();

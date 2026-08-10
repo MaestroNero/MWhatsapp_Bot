@@ -194,7 +194,7 @@ export default function Simulator() {
                 </pre>
               </div>
               <div className="bg-primary/5 border-t border-primary/10 px-4 py-2 text-[10px] text-primary/60 flex items-center justify-between">
-                <span>POST /api/simulate-webhook</span>
+                <span>POST /api/v1/webhooks/messages</span>
                 <span className="font-mono bg-primary/10 px-2 py-0.5 rounded">application/json</span>
               </div>
             </div>

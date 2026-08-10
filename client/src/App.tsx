@@ -1,4 +1,4 @@
-import { Switch, Route, useLocation, Redirect } from "wouter";
+import { Switch, Route, Redirect } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -24,13 +24,20 @@ import LogsPage from "./pages/logs";
 import AnalyticsPage from "./pages/analytics";
 import WhatsAppPage from "./pages/whatsapp";
 import BroadcastPage from "./pages/broadcast";
-import ChatbotBuilderPage from "./pages/chatbot-builder";
 import WorkflowBuilderPage from "./pages/workflow-builder";
 import AIAgentsPage from "./pages/ai-agents";
 import ConversationsPage from "./pages/conversations";
 import ScheduledMessagesPage from "./pages/scheduled-messages";
 
-function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
+const ROLE_RANK: Record<string, number> = { super_admin: 4, admin: 3, moderator: 2, viewer: 1 };
+
+function ProtectedRoute({
+  component: Component,
+  minRole = "viewer",
+}: {
+  component: React.ComponentType;
+  minRole?: string;
+}) {
   const { user, isLoading } = useAuth();
   if (isLoading) return (
     <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-background">
@@ -39,39 +46,47 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
     </div>
   );
   if (!user) return <Redirect to="/login" />;
+  if ((ROLE_RANK[user.role] || 0) < (ROLE_RANK[minRole] || 0)) {
+    return <Redirect to="/" />;
+  }
   return <Component />;
+}
+
+function LoginRoute() {
+  const { user, isLoading } = useAuth();
+  if (isLoading) return null;
+  if (user) return <Redirect to="/" />;
+  return <LoginPage />;
 }
 
 function Router() {
   return (
     <Switch>
-      <Route path="/login" component={LoginPage} />
+      <Route path="/login" component={LoginRoute} />
       <Route path="/">{() => <ProtectedRoute component={Dashboard} />}</Route>
-      <Route path="/simulator">{() => <ProtectedRoute component={Simulator} />}</Route>
+      <Route path="/simulator">{() => <ProtectedRoute component={Simulator} minRole="moderator" />}</Route>
       <Route path="/rules">{() => <ProtectedRoute component={RulesPage} />}</Route>
       <Route path="/templates">{() => <ProtectedRoute component={TemplatesPage} />}</Route>
       <Route path="/contacts">{() => <ProtectedRoute component={ContactsPage} />}</Route>
-      <Route path="/security">{() => <ProtectedRoute component={SecurityPage} />}</Route>
-      <Route path="/settings">{() => <ProtectedRoute component={SettingsPage} />}</Route>
-      <Route path="/bot-settings">{() => <ProtectedRoute component={BotSettingsPage} />}</Route>
-      <Route path="/telegram-settings">{() => <ProtectedRoute component={TelegramSettingsPage} />}</Route>
-      <Route path="/logs">{() => <ProtectedRoute component={LogsPage} />}</Route>
+      <Route path="/security">{() => <ProtectedRoute component={SecurityPage} minRole="moderator" />}</Route>
+      <Route path="/settings">{() => <ProtectedRoute component={SettingsPage} minRole="admin" />}</Route>
+      <Route path="/bot-settings">{() => <ProtectedRoute component={BotSettingsPage} minRole="admin" />}</Route>
+      <Route path="/telegram-settings">{() => <ProtectedRoute component={TelegramSettingsPage} minRole="admin" />}</Route>
+      <Route path="/logs">{() => <ProtectedRoute component={LogsPage} minRole="moderator" />}</Route>
       <Route path="/analytics">{() => <ProtectedRoute component={AnalyticsPage} />}</Route>
-      <Route path="/whatsapp">{() => <ProtectedRoute component={WhatsAppPage} />}</Route>
-      <Route path="/broadcast">{() => <ProtectedRoute component={BroadcastPage} />}</Route>
-      <Route path="/chatbot">{() => <ProtectedRoute component={ChatbotBuilderPage} />}</Route>
-      <Route path="/workflow">{() => <ProtectedRoute component={WorkflowBuilderPage} />}</Route>
-      <Route path="/ai-agents">{() => <ProtectedRoute component={AIAgentsPage} />}</Route>
+      <Route path="/whatsapp">{() => <ProtectedRoute component={WhatsAppPage} minRole="moderator" />}</Route>
+      <Route path="/broadcast">{() => <ProtectedRoute component={BroadcastPage} minRole="moderator" />}</Route>
+      <Route path="/workflow">{() => <ProtectedRoute component={WorkflowBuilderPage} minRole="admin" />}</Route>
+      <Route path="/ai-agents">{() => <ProtectedRoute component={AIAgentsPage} minRole="admin" />}</Route>
       <Route path="/conversations">{() => <ProtectedRoute component={ConversationsPage} />}</Route>
-      <Route path="/scheduled">{() => <ProtectedRoute component={ScheduledMessagesPage} />}</Route>
+      <Route path="/scheduled">{() => <ProtectedRoute component={ScheduledMessagesPage} minRole="moderator" />}</Route>
       <Route component={NotFound} />
     </Switch>
   );
 }
 
-// Global real-time sync component - connects WebSocket and auto-invalidates query cache
 function RealtimeProvider({ children }: { children: React.ReactNode }) {
-  const { isConnected } = useRealtimeSync();
+  useRealtimeSync();
   return <>{children}</>;
 }
 

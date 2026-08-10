@@ -5,7 +5,7 @@
  */
 
 import { storage } from "./storage";
-import { telegramBot } from "./telegram-bot";
+import { telegramBotEnhanced as telegramBot } from "./integrations/telegram-bot-enhanced";
 import type { WorkflowType, WorkflowStepType, WorkflowSessionType } from "@shared/schema";
 
 // ========================
@@ -16,9 +16,11 @@ interface StepConfig {
   imageUrl?: string;
   caption?: string;
   variableName?: string;     // For collect_input: store reply in this variable
+  variableValue?: string;    // For set_variable: value to store
   options?: string[];          // For collect_input: valid options (optional)
   validationRegex?: string;   // For collect_input: regex validation
   invalidMessage?: string;    // Message when input is invalid
+  timeoutMs?: number;         // For wait_for_reply / collect_input session expiry
   conditionVariable?: string; // For condition: which variable to check
   conditionOperator?: string; // equals, contains, gt, lt, exists
   conditionValue?: string;    // Value to compare against
@@ -29,6 +31,8 @@ interface StepConfig {
   approvalMessage?: string;   // Message to send to admins
   paymentDetails?: string;    // Payment instructions
   paymentAmount?: string;     // Payment amount
+  currency?: string;          // Payment currency
+  proofMessage?: string;      // Ask for payment proof then wait
   apiUrl?: string;            // For api_call
   apiMethod?: string;
   apiBody?: string;
@@ -42,12 +46,34 @@ interface ProcessResult {
   response: string | null;
   sessionEnded: boolean;
   action?: string;
+  /** True when a workflow session consumed this message (even if response is empty). */
+  handled?: boolean;
 }
+
+const MAX_GOTO_DEPTH = 50;
 
 // ========================
 // WORKFLOW ENGINE
 // ========================
 class WorkflowEngine {
+  /** Serialize session start/resume per phone to avoid duplicate sessions. */
+  private phoneLocks = new Map<string, Promise<unknown>>();
+
+  private async withPhoneLock<T>(phone: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.phoneLocks.get(phone) || Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const holding = prev.then(() => gate);
+    this.phoneLocks.set(phone, holding);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.phoneLocks.get(phone) === holding) this.phoneLocks.delete(phone);
+    }
+  }
+
   /**
    * Check if an incoming message triggers any workflow
    * Returns the response to send, or null if no workflow matched
@@ -60,25 +86,27 @@ class WorkflowEngine {
     platform: string = "whatsapp"
   ): Promise<ProcessResult | null> {
     try {
-      // 1. Check if there's an active session for this phone
-      const activeSession = await storage.getActiveSessionForPhone(phone);
-      
-      if (activeSession) {
-        // Resume the active session with the user's reply
-        return await this.resumeSession(activeSession, content, senderName);
-      }
-      
-      // 2. No active session — check if message triggers a new workflow
-      const activeWorkflows = await storage.getActiveWorkflows();
-      
-      for (const workflow of activeWorkflows) {
-        if (this.matchesTrigger(workflow, content, isGroup, platform)) {
-          // Start a new workflow session
-          return await this.startSession(workflow, phone, content, senderName);
+      return await this.withPhoneLock(phone, async () => {
+        // 1. Check if there's an active session for this phone
+        const activeSession = await storage.getActiveSessionForPhone(phone);
+
+        if (activeSession) {
+          const result = await this.resumeSession(activeSession, content, senderName);
+          return { ...result, handled: true };
         }
-      }
-      
-      return null; // No workflow matched
+
+        // 2. No active session — check if message triggers a new workflow
+        const activeWorkflows = await storage.getActiveWorkflows();
+
+        for (const workflow of activeWorkflows) {
+          if (this.matchesTrigger(workflow, content, isGroup, platform)) {
+            const result = await this.startSession(workflow, phone, content, senderName);
+            return { ...result, handled: true };
+          }
+        }
+
+        return null; // No workflow matched
+      });
     } catch (error) {
       console.error("[WorkflowEngine] Error processing message:", error);
       return null;
@@ -143,8 +171,11 @@ class WorkflowEngine {
     // Get all steps for this workflow
     const steps = await storage.getWorkflowSteps(workflow.id);
     if (steps.length === 0) {
-      return { response: null, sessionEnded: true };
+      return { response: null, sessionEnded: true, handled: true };
     }
+
+    // Drop any stale active sessions for this phone before opening a new one
+    await storage.cancelActiveSessionsForPhone(phone);
 
     // Create session
     const variables: Record<string, string> = {
@@ -243,10 +274,11 @@ class WorkflowEngine {
             variables[config.variableName] = userReply;
           }
         }
-      } else if (currentStep.type === "wait_for_reply") {
-        // Just store the reply
-        if (config?.variableName) {
-          variables[config.variableName] = userReply;
+      } else if (currentStep.type === "wait_for_reply" || currentStep.type === "send_payment") {
+        // Store reply (payment proof or free wait)
+        const varName = config?.variableName || (currentStep.type === "send_payment" ? "payment_proof" : undefined);
+        if (varName) {
+          variables[varName] = userReply;
         }
       }
 
@@ -285,8 +317,19 @@ class WorkflowEngine {
     session: WorkflowSessionType,
     steps: WorkflowStepType[],
     startIndex: number,
-    variables: Record<string, string>
+    variables: Record<string, string>,
+    depth: number = 0
   ): Promise<ProcessResult> {
+    if (depth > MAX_GOTO_DEPTH) {
+      console.error(`[WorkflowEngine] Goto depth exceeded (${MAX_GOTO_DEPTH}) for session ${session.id}`);
+      await this.endSession(session.id, "cancelled");
+      return {
+        response: "⚠️ توقفت العملية بسبب حلقة تكرار. تواصل مع الدعم.",
+        sessionEnded: true,
+        handled: true,
+      };
+    }
+
     const responses: string[] = [];
 
     for (let i = startIndex; i < steps.length; i++) {
@@ -303,10 +346,22 @@ class WorkflowEngine {
         }
 
         case "send_image": {
-          // For now, send as a text message with the image URL
           const caption = this.replaceVars(config?.caption || "", variables);
-          if (config?.imageUrl) {
-            responses.push(`📷 ${caption}\n${config.imageUrl}`);
+          const imageUrl = config?.imageUrl ? this.replaceVars(config.imageUrl, variables) : "";
+          if (imageUrl) {
+            try {
+              const { whatsappService } = await import("./integrations/whatsapp");
+              const phone = session.phone.includes("@") ? session.phone : `${session.phone}@c.us`;
+              await whatsappService.sendMessage({
+                to: phone,
+                message: caption || "",
+                mediaUrl: imageUrl,
+                caption: caption || undefined,
+              });
+            } catch (e) {
+              console.error("[WorkflowEngine] send_image error:", e);
+              responses.push(caption ? `📷 ${caption}\n${imageUrl}` : `📷 ${imageUrl}`);
+            }
           } else if (caption) {
             responses.push(caption);
           }
@@ -320,8 +375,9 @@ class WorkflowEngine {
         }
 
         case "set_variable": {
-          if (config?.variableName && config?.message) {
-            variables[config.variableName] = this.replaceVars(config.message, variables);
+          const rawValue = config?.variableValue ?? config?.message;
+          if (config?.variableName && rawValue !== undefined && rawValue !== null && rawValue !== "") {
+            variables[config.variableName] = this.replaceVars(String(rawValue), variables);
           }
           await storage.updateWorkflowSession(session.id, {
             variables: JSON.stringify(variables),
@@ -344,16 +400,22 @@ class WorkflowEngine {
           
           if (promptMsg) responses.push(promptMsg);
 
+          const timeoutMs = config?.timeoutMs && Number(config.timeoutMs) > 0
+            ? Number(config.timeoutMs)
+            : 24 * 60 * 60 * 1000;
+
           // Update session to waiting state
           await storage.updateWorkflowSession(session.id, {
             currentStepId: step.id,
             status: "waiting_reply",
             variables: JSON.stringify(variables),
+            expiresAt: new Date(Date.now() + timeoutMs),
           });
 
           return { 
             response: responses.join("\n\n"), 
-            sessionEnded: false 
+            sessionEnded: false,
+            handled: true,
           };
         }
 
@@ -388,18 +450,16 @@ class WorkflowEngine {
               conditionMet = currentValue === compareValue;
           }
 
-          // Jump to the appropriate step
-          const targetStep = conditionMet 
-            ? (config?.trueGotoStep ?? i + 1) 
-            : (config?.falseGotoStep ?? i + 1);
-          
-          // Find step by order
-          const targetIndex = steps.findIndex(s => s.stepOrder === targetStep);
-          if (targetIndex >= 0 && targetIndex !== i + 1) {
-            // Jump execution to the target step
-            return await this.executeSteps(session, steps, targetIndex, variables);
+          // Jump only when an explicit target stepOrder is set (1-based)
+          const targetStep = conditionMet ? config?.trueGotoStep : config?.falseGotoStep;
+          if (targetStep !== undefined && targetStep !== null && String(targetStep) !== "") {
+            const targetOrder = Number(targetStep);
+            const targetIndex = steps.findIndex(s => s.stepOrder === targetOrder);
+            if (targetIndex >= 0) {
+              return await this.executeSteps(session, steps, targetIndex, variables, depth + 1);
+            }
           }
-          // If no jump needed, continue to next step normally
+          // No jump → continue to next step
           break;
         }
 
@@ -460,11 +520,36 @@ class WorkflowEngine {
         }
 
         case "send_payment": {
+          const amount = config?.paymentAmount || "";
+          const currency = config?.currency || "";
           const paymentMsg = this.replaceVars(
-            config?.paymentDetails || "💰 يرجى تحويل المبلغ {{paymentAmount}} إلى الحساب التالي:\n[تفاصيل الحساب]",
-            { ...variables, paymentAmount: config?.paymentAmount || "" }
+            config?.paymentDetails || "💰 يرجى تحويل المبلغ {{paymentAmount}} {{currency}} إلى الحساب التالي:\n[تفاصيل الحساب]",
+            { ...variables, paymentAmount: amount, currency }
           );
           if (paymentMsg) responses.push(paymentMsg);
+
+          // If proofMessage is set, pause for customer proof (image/text)
+          if (config?.proofMessage) {
+            const proofMsg = this.replaceVars(config.proofMessage, variables);
+            if (proofMsg) responses.push(proofMsg);
+
+            const timeoutMs = config?.timeoutMs && Number(config.timeoutMs) > 0
+              ? Number(config.timeoutMs)
+              : 24 * 60 * 60 * 1000;
+
+            await storage.updateWorkflowSession(session.id, {
+              currentStepId: step.id,
+              status: "waiting_reply",
+              variables: JSON.stringify(variables),
+              expiresAt: new Date(Date.now() + timeoutMs),
+            });
+
+            return {
+              response: responses.join("\n\n"),
+              sessionEnded: false,
+              handled: true,
+            };
+          }
           break;
         }
 
@@ -508,10 +593,10 @@ class WorkflowEngine {
 
         case "goto_step": {
           const targetOrder = config?.gotoStep;
-          if (targetOrder !== undefined) {
-            const targetIdx = steps.findIndex(s => s.stepOrder === targetOrder);
+          if (targetOrder !== undefined && targetOrder !== null && String(targetOrder) !== "") {
+            const targetIdx = steps.findIndex(s => s.stepOrder === Number(targetOrder));
             if (targetIdx >= 0) {
-              return await this.executeSteps(session, steps, targetIdx, variables);
+              return await this.executeSteps(session, steps, targetIdx, variables, depth + 1);
             }
           }
           break;

@@ -3,21 +3,22 @@
  * تصميم سهل مع تعديل مباشر وإضافة خطوات سريعة
  */
 
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/layout";
 import {
-  useWorkflows, useWorkflowMutations, useWorkflowSessions,
+  useWorkflows, useWorkflowMutations, useWorkflowSessions, useWorkflowSessionMutations,
   useProducts, useProductMutations,
   useOrders, useOrderStats, useOrderMutations,
 } from "@/hooks/use-api";
+import { useToast } from "@/hooks/use-toast";
 import {
-  Workflow, Plus, Trash2, Play, MessageSquare, Send, X,
+  Workflow, Plus, Trash2, Play, MessageSquare, X,
   Clock, Image, Bell, CheckCircle, Loader2, AlertCircle,
   Save, Power, PowerOff, CreditCard, UserCheck, GitBranch, Pause,
   Variable, Edit, Search, ArrowRight, Check, XCircle,
   ShoppingCart, Package, Users, Layers, ChevronDown, ChevronUp,
-  Target, ClipboardList, Share2, Zap,
+  Target, ClipboardList, Share2, ArrowUp, ArrowDown,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -28,7 +29,8 @@ type StepType =
   | "send_message" | "send_image" | "wait_for_reply"
   | "collect_input" | "condition" | "admin_approval"
   | "send_payment" | "set_variable" | "delay"
-  | "telegram_alert" | "api_call" | "goto_step";
+  | "telegram_alert" | "api_call" | "goto_step"
+  | "list_products" | "create_order";
 
 interface StepMeta {
   label: string;
@@ -44,6 +46,8 @@ const STEPS: Record<StepType, StepMeta> = {
   send_image:      { label: "إرسال صورة",       icon: Image,         color: "text-blue-400",    bg: "bg-blue-500/15 border-blue-500/30",    hint: "أرسل صورة مع تعليق",     category: "basic" },
   collect_input:   { label: "اسأل العميل",       icon: ClipboardList, color: "text-teal-400",    bg: "bg-teal-500/15 border-teal-500/30",    hint: "اسأل سؤال واحفظ الجواب", category: "basic" },
   wait_for_reply:  { label: "انتظر الرد",        icon: Pause,         color: "text-amber-400",   bg: "bg-amber-500/15 border-amber-500/30",  hint: "انتظر رد العميل",        category: "basic" },
+  list_products:   { label: "عرض المنتجات",      icon: Package,       color: "text-sky-400",     bg: "bg-sky-500/15 border-sky-500/30",      hint: "أرسل قائمة المنتجات",    category: "basic" },
+  create_order:    { label: "إنشاء طلب",         icon: ShoppingCart,  color: "text-lime-400",    bg: "bg-lime-500/15 border-lime-500/30",    hint: "أنشئ طلب من الجلسة",     category: "basic" },
   condition:       { label: "شرط",              icon: GitBranch,     color: "text-violet-400",  bg: "bg-violet-500/15 border-violet-500/30", hint: "تفرع حسب شرط",          category: "logic" },
   send_payment:    { label: "طلب دفع",          icon: CreditCard,    color: "text-emerald-400", bg: "bg-emerald-500/15 border-emerald-500/30", hint: "أرسل تفاصيل الدفع",   category: "basic" },
   admin_approval:  { label: "موافقة المدير",     icon: UserCheck,     color: "text-orange-400",  bg: "bg-orange-500/15 border-orange-500/30", hint: "أرسل طلب موافقة للمدير", category: "logic" },
@@ -76,6 +80,7 @@ const BTN_GHOST = "px-4 py-2.5 bg-gray-700/60 hover:bg-gray-600 text-white round
 // ========================
 export default function WorkflowBuilder() {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
 
   // ---- التاب النشط ----
   const [tab, setTab] = useState<"workflows" | "products" | "orders" | "sessions">("workflows");
@@ -86,6 +91,7 @@ export default function WorkflowBuilder() {
   const [editingName, setEditingName] = useState(false);
   const [newName, setNewName] = useState("");
   const [newKeywords, setNewKeywords] = useState("");
+  const [newMatchType, setNewMatchType] = useState<"contains" | "exact" | "starts_with">("contains");
   const [expandedStep, setExpandedStep] = useState<number | null>(null);
   const [addingStep, setAddingStep] = useState(false);
 
@@ -104,7 +110,9 @@ export default function WorkflowBuilder() {
   // ---- بيانات API ----
   const { data: workflows = [], isLoading: loadingWF } = useWorkflows();
   const wfMut = useWorkflowMutations();
-  const { data: sessions = [] } = useWorkflowSessions(selectedId ? { workflowId: selectedId } : undefined);
+  // Sessions: all (not filtered by selected workflow) for ops clarity
+  const { data: sessions = [] } = useWorkflowSessions();
+  const sessionMut = useWorkflowSessionMutations();
   const { data: products = [], isLoading: loadingProducts } = useProducts();
   const prodMut = useProductMutations();
   const { data: orders = [], isLoading: loadingOrders } = useOrders(orderFilter ? { status: orderFilter } : undefined);
@@ -112,6 +120,38 @@ export default function WorkflowBuilder() {
   const orderMut = useOrderMutations();
 
   const selected = useMemo(() => workflows.find((w: any) => w.id === selectedId), [workflows, selectedId]);
+
+  const sortedSteps = useMemo(() => {
+    return [...(selected?.steps || [])].sort((a: any, b: any) => (a.stepOrder ?? 0) - (b.stepOrder ?? 0));
+  }, [selected]);
+
+  // Normalize legacy 0-based stepOrder → 1-based when opening a workflow
+  useEffect(() => {
+    if (!selected?.id || !sortedSteps.length) return;
+    const min = Math.min(...sortedSteps.map((s: any) => s.stepOrder ?? 0));
+    if (min >= 1) return;
+    const wfId = selected.id;
+    const snapshot = sortedSteps.map((s: any) => s.id);
+    let cancelled = false;
+    (async () => {
+      try {
+        await Promise.all(snapshot.map((id, i) =>
+          fetch(`/api/workflows/${wfId}/steps/${id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ stepOrder: i + 1 }),
+          })
+        ));
+        if (!cancelled) queryClient.invalidateQueries({ queryKey: ["workflows"] });
+      } catch (e) {
+        console.error("Failed to renumber steps", e);
+      }
+    })();
+    return () => { cancelled = true; };
+    // Only re-run when workflow id or step count/order signature changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id, sortedSteps.map((s: any) => `${s.id}:${s.stepOrder}`).join(",")]);
 
   // ========================
   // إجراءات العمليات
@@ -122,16 +162,21 @@ export default function WorkflowBuilder() {
     wfMut.create.mutate({
       name: newName.trim(),
       trigger: "keyword",
-      triggerConfig: JSON.stringify({ keywords, matchType: "contains" }),
+      triggerConfig: JSON.stringify({ keywords, matchType: newMatchType }),
     }, {
       onSuccess: (data: any) => {
         setCreating(false);
         setNewName("");
         setNewKeywords("");
+        setNewMatchType("contains");
         if (data?.id) setSelectedId(data.id);
+        toast({
+          title: "تم إنشاء العملية",
+          description: "العملية غير مفعّلة — اضغط زر التشغيل لتفعيلها.",
+        });
       }
     });
-  }, [newName, newKeywords, wfMut.create]);
+  }, [newName, newKeywords, newMatchType, wfMut.create, toast]);
 
   const deleteWorkflow = useCallback((id: number) => {
     wfMut.remove.mutate(id, {
@@ -149,10 +194,10 @@ export default function WorkflowBuilder() {
       id: selectedId,
       data: {
         name: newName.trim(),
-        triggerConfig: JSON.stringify({ keywords, matchType: "contains" }),
+        triggerConfig: JSON.stringify({ keywords, matchType: newMatchType }),
       }
     }, { onSuccess: () => setEditingName(false) });
-  }, [selectedId, newName, newKeywords, wfMut.update]);
+  }, [selectedId, newName, newKeywords, newMatchType, wfMut.update]);
 
   // ========================
   // إجراءات الخطوات
@@ -164,6 +209,14 @@ export default function WorkflowBuilder() {
       : `/api/workflows/${selectedId}/steps`;
     const method = stepId ? "PATCH" : "POST";
 
+    // Normalize set_variable value field
+    const normalized = { ...config };
+    if (stepType === "set_variable") {
+      const val = normalized.variableValue ?? normalized.message ?? "";
+      normalized.variableValue = val;
+      normalized.message = val;
+    }
+
     fetch(url, {
       method,
       headers: { "Content-Type": "application/json" },
@@ -172,25 +225,83 @@ export default function WorkflowBuilder() {
         workflowId: selectedId,
         type: stepType,
         label: label || STEPS[stepType]?.label || stepType,
-        config: JSON.stringify(config),
+        config: JSON.stringify(normalized),
         enabled: true,
       }),
-    }).then(() => {
+    }).then(async (res) => {
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.message || "فشل حفظ الخطوة");
+      }
       queryClient.invalidateQueries({ queryKey: ["workflows"] });
       setAddingStep(false);
-    }).catch(console.error);
-  }, [selectedId, queryClient]);
+      toast({ title: "تم حفظ الخطوة ✓" });
+    }).catch((e) => {
+      console.error(e);
+      toast({ title: "فشل حفظ الخطوة", description: e.message, variant: "destructive" });
+    });
+  }, [selectedId, queryClient, toast]);
 
   const deleteStep = useCallback((stepId: number) => {
     if (!selectedId) return;
     fetch(`/api/workflows/${selectedId}/steps/${stepId}`, {
       method: "DELETE",
       credentials: "include",
-    }).then(() => {
+    }).then(async (res) => {
+      if (!res.ok) throw new Error("فشل حذف الخطوة");
       queryClient.invalidateQueries({ queryKey: ["workflows"] });
       setDeleting(null);
-    }).catch(console.error);
-  }, [selectedId, queryClient]);
+    }).catch((e) => {
+      toast({ title: "فشل حذف الخطوة", description: e.message, variant: "destructive" });
+    });
+  }, [selectedId, queryClient, toast]);
+
+  const moveStep = useCallback(async (stepId: number, direction: "up" | "down") => {
+    if (!selectedId || !sortedSteps.length) return;
+    const idx = sortedSteps.findIndex((s: any) => s.id === stepId);
+    if (idx < 0) return;
+    const swapIdx = direction === "up" ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= sortedSteps.length) return;
+    const a = sortedSteps[idx];
+    const b = sortedSteps[swapIdx];
+    const orderA = a.stepOrder ?? idx + 1;
+    const orderB = b.stepOrder ?? swapIdx + 1;
+    try {
+      await Promise.all([
+        fetch(`/api/workflows/${selectedId}/steps/${a.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ stepOrder: orderB }),
+        }),
+        fetch(`/api/workflows/${selectedId}/steps/${b.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ stepOrder: orderA }),
+        }),
+      ]);
+      queryClient.invalidateQueries({ queryKey: ["workflows"] });
+    } catch (e: any) {
+      toast({ title: "فشل إعادة الترتيب", description: e.message, variant: "destructive" });
+    }
+  }, [selectedId, sortedSteps, queryClient, toast]);
+
+  const toggleStepEnabled = useCallback(async (stepId: number, enabled: boolean) => {
+    if (!selectedId) return;
+    try {
+      const res = await fetch(`/api/workflows/${selectedId}/steps/${stepId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ enabled }),
+      });
+      if (!res.ok) throw new Error("فشل التحديث");
+      queryClient.invalidateQueries({ queryKey: ["workflows"] });
+    } catch (e: any) {
+      toast({ title: "فشل تحديث الخطوة", description: e.message, variant: "destructive" });
+    }
+  }, [selectedId, queryClient, toast]);
 
   // ========================
   // Helper: حالة الطلب
@@ -198,6 +309,7 @@ export default function WorkflowBuilder() {
   const statusBadge = (status: string) => {
     const m: Record<string, [string, string]> = {
       active: ["نشط", "bg-green-500/20 text-green-400"],
+      inactive: ["غير نشط", "bg-gray-500/20 text-gray-400"],
       waiting_reply: ["انتظار رد", "bg-amber-500/20 text-amber-400"],
       waiting_approval: ["انتظار موافقة", "bg-orange-500/20 text-orange-400"],
       completed: ["مكتمل", "bg-blue-500/20 text-blue-400"],
@@ -236,6 +348,14 @@ export default function WorkflowBuilder() {
                 <div>
                   <input value={newKeywords} onChange={e => setNewKeywords(e.target.value)} className={INPUT} placeholder="الكلمة المفتاحية — مثال: طلب, أداة" />
                   <p className="text-[10px] text-gray-500 mt-1">عند إرسال هذه الكلمة تبدأ العملية تلقائياً — افصل بفاصلة لأكثر من كلمة</p>
+                </div>
+                <div>
+                  <label className={LABEL}>نوع المطابقة</label>
+                  <select value={newMatchType} onChange={e => setNewMatchType(e.target.value as any)} className={INPUT}>
+                    <option value="contains">يحتوي</option>
+                    <option value="exact">مطابقة تامة</option>
+                    <option value="starts_with">يبدأ بـ</option>
+                  </select>
                 </div>
                 <div className="flex gap-2">
                   <button onClick={createWorkflow} disabled={!newName.trim() || wfMut.create.isPending} className={`flex-1 ${BTN_PRIMARY}`}>
@@ -321,6 +441,14 @@ export default function WorkflowBuilder() {
                     <input value={newKeywords} onChange={e => setNewKeywords(e.target.value)} className={INPUT} placeholder="الكلمات المفتاحية (مفصولة بفاصلة)" />
                     <p className="text-[10px] text-gray-500 mt-1">عند إرسال أي من هذه الكلمات تبدأ العملية</p>
                   </div>
+                  <div>
+                    <label className={LABEL}>نوع المطابقة</label>
+                    <select value={newMatchType} onChange={e => setNewMatchType(e.target.value as any)} className={INPUT}>
+                      <option value="contains">يحتوي</option>
+                      <option value="exact">مطابقة تامة</option>
+                      <option value="starts_with">يبدأ بـ</option>
+                    </select>
+                  </div>
                   <div className="flex gap-2">
                     <button onClick={updateWorkflowName} disabled={!newName.trim()} className={BTN_PRIMARY}><Save className="w-4 h-4" /> حفظ</button>
                     <button onClick={() => setEditingName(false)} className={BTN_GHOST}>إلغاء</button>
@@ -331,7 +459,7 @@ export default function WorkflowBuilder() {
                   <div>
                     <div className="flex items-center gap-2">
                       <h3 className="text-lg font-bold text-white">{selected.name}</h3>
-                      {statusBadge(selected.isActive ? "active" : "cancelled")}
+                      {statusBadge(selected.isActive ? "active" : "inactive")}
                     </div>
                     <div className="flex items-center gap-3 mt-1.5 text-xs text-gray-500">
                       <span className="flex items-center gap-1">
@@ -349,7 +477,8 @@ export default function WorkflowBuilder() {
                         try {
                           const c = JSON.parse(selected.triggerConfig || "{}");
                           setNewKeywords((Array.isArray(c.keywords) ? c.keywords : []).join(", "));
-                        } catch { setNewKeywords(""); }
+                          setNewMatchType(c.matchType || "contains");
+                        } catch { setNewKeywords(""); setNewMatchType("contains"); }
                       }}
                       className="p-2 rounded-lg text-gray-400 hover:text-white hover:bg-gray-700 transition-colors"
                       title="تعديل"
@@ -359,6 +488,7 @@ export default function WorkflowBuilder() {
                     <button
                       onClick={() => wfMut.toggle.mutate(selected.id)}
                       className={`p-2 rounded-lg transition-colors ${selected.isActive ? "text-green-400 hover:bg-green-500/20" : "text-gray-500 hover:bg-gray-700"}`}
+                      title={selected.isActive ? "إيقاف" : "تفعيل"}
                     >
                       {selected.isActive ? <Power className="w-4 h-4" /> : <PowerOff className="w-4 h-4" />}
                     </button>
@@ -367,16 +497,25 @@ export default function WorkflowBuilder() {
               )}
             </div>
 
+            {!selected.isActive && !editingName && (
+              <div className="flex items-center justify-between gap-3 bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-3">
+                <p className="text-sm text-amber-200">العملية غير مفعّلة ولن تُشغَّل عند وصول رسائل.</p>
+                <button onClick={() => wfMut.toggle.mutate(selected.id)} className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-medium whitespace-nowrap">
+                  <Power className="w-3.5 h-3.5" /> فعّل العملية
+                </button>
+              </div>
+            )}
+
             {/* ---- الخطوات ---- */}
             <div className="bg-gray-800/50 rounded-2xl border border-gray-700/50 p-4">
               <div className="flex items-center justify-between mb-3">
                 <h4 className="text-sm font-bold text-white flex items-center gap-2">
                   <Layers className="w-4 h-4 text-blue-400" />
-                  خطوات العملية ({(selected.steps || []).length})
+                  خطوات العملية ({sortedSteps.length})
                 </h4>
               </div>
 
-              {(selected.steps || []).length === 0 && !addingStep ? (
+              {sortedSteps.length === 0 && !addingStep ? (
                 <div className="text-center py-8 text-gray-500">
                   <Layers className="w-8 h-8 mx-auto mb-2 opacity-20" />
                   <p className="text-sm">لا توجد خطوات</p>
@@ -387,18 +526,22 @@ export default function WorkflowBuilder() {
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  {(selected.steps || [])
-                    .sort((a: any, b: any) => (a.stepOrder ?? 0) - (b.stepOrder ?? 0))
-                    .map((step: any, idx: number) => (
+                  {sortedSteps.map((step: any, idx: number) => (
                       <StepCard
                         key={step.id}
                         step={step}
                         index={idx}
+                        displayNumber={step.stepOrder ?? idx + 1}
+                        allSteps={sortedSteps}
                         isExpanded={expandedStep === step.id}
                         onToggle={() => setExpandedStep(expandedStep === step.id ? null : step.id)}
                         onSave={(type, config, label) => saveStep(type, config, label, step.id)}
                         onDelete={() => setDeleting({ type: "step", id: step.id, name: step.label || STEPS[step.type as StepType]?.label || "" })}
-                        totalSteps={(selected.steps || []).length}
+                        onMoveUp={() => moveStep(step.id, "up")}
+                        onMoveDown={() => moveStep(step.id, "down")}
+                        onToggleEnabled={() => toggleStepEnabled(step.id, !step.enabled)}
+                        canMoveUp={idx > 0}
+                        canMoveDown={idx < sortedSteps.length - 1}
                       />
                     ))}
 
@@ -419,6 +562,7 @@ export default function WorkflowBuilder() {
                 {addingStep && (
                   <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
                     <NewStepPicker
+                      allSteps={sortedSteps}
                       onSelect={(type, config, label) => { saveStep(type, config, label); }}
                       onCancel={() => setAddingStep(false)}
                     />
@@ -580,25 +724,51 @@ export default function WorkflowBuilder() {
   // ================================================================
   //  تاب الجلسات
   // ================================================================
-  const SessionsTab = () => (
+  const SessionsTab = () => {
+    const liveStatuses = ["active", "waiting_reply", "waiting_approval"];
+    const live = sessions.filter((s: any) => liveStatuses.includes(s.status));
+    const shown = live.length > 0 ? live : sessions;
+
+    return (
     <div className="space-y-3">
-      <h3 className="text-base font-bold text-white flex items-center gap-2"><Users className="w-5 h-5 text-purple-400" /> الجلسات النشطة</h3>
-      {sessions.length === 0 ? (
-        <div className="text-center py-14 text-gray-500"><Users className="w-12 h-12 mx-auto mb-2 opacity-20" /><p className="text-sm">لا توجد جلسات نشطة</p></div>
+      <div className="flex items-center justify-between">
+        <h3 className="text-base font-bold text-white flex items-center gap-2"><Users className="w-5 h-5 text-purple-400" /> الجلسات</h3>
+        <span className="text-xs text-gray-500">{live.length} نشطة</span>
+      </div>
+      {shown.length === 0 ? (
+        <div className="text-center py-14 text-gray-500"><Users className="w-12 h-12 mx-auto mb-2 opacity-20" /><p className="text-sm">لا توجد جلسات</p></div>
       ) : (
         <div className="space-y-2">
-          {sessions.map((s: any) => {
+          {shown.map((s: any) => {
             let v: Record<string, string> = {};
             try { v = typeof s.variables === "string" ? JSON.parse(s.variables) : (s.variables || {}); } catch {}
+            const canCancel = liveStatuses.includes(s.status);
             return (
               <div key={s.id} className="bg-gray-800/50 rounded-xl border border-gray-700/50 p-3">
-                <div className="flex items-center gap-2 mb-1"><span className="text-sm font-semibold text-white">{s.phone}</span>{statusBadge(s.status)}</div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-sm font-semibold text-white truncate">{s.phone}</span>
+                    {statusBadge(s.status)}
+                  </div>
+                  {canCancel && (
+                    <button
+                      onClick={() => sessionMut.cancel.mutate(s.id, {
+                        onSuccess: () => toast({ title: "تم إلغاء الجلسة" }),
+                        onError: (e: any) => toast({ title: "فشل الإلغاء", description: e.message, variant: "destructive" }),
+                      })}
+                      disabled={sessionMut.cancel.isPending}
+                      className="px-2 py-1 text-[10px] bg-red-600/80 hover:bg-red-600 text-white rounded-lg flex items-center gap-1"
+                    >
+                      <XCircle className="w-3 h-3" /> إلغاء
+                    </button>
+                  )}
+                </div>
                 <div className="text-[11px] text-gray-400">
                   <p>العملية: {workflows.find((w: any) => w.id === s.workflowId)?.name || `#${s.workflowId}`}</p>
                   <p>بدأت: {s.startedAt ? new Date(s.startedAt).toLocaleString("ar-SA") : "—"}</p>
                 </div>
                 {Object.keys(v).length > 0 && (
-                  <div className="mt-1.5 flex flex-wrap gap-1">{Object.entries(v).map(([k, val]) => (
+                  <div className="mt-1.5 flex flex-wrap gap-1">{Object.entries(v).filter(([k]) => !k.startsWith("_") || k === "_name" || k === "_phone").map(([k, val]) => (
                     <span key={k} className="text-[10px] bg-gray-700/50 text-gray-300 px-1.5 py-0.5 rounded-full">{k}: {String(val).substring(0, 25)}</span>
                   ))}</div>
                 )}
@@ -608,7 +778,8 @@ export default function WorkflowBuilder() {
         </div>
       )}
     </div>
-  );
+    );
+  };
 
   // ================================================================
   //  العرض الرئيسي
@@ -675,12 +846,49 @@ export default function WorkflowBuilder() {
   );
 }
 
+function StepGotoSelect({
+  label,
+  value,
+  onChange,
+  allSteps,
+  placeholder = "الخطوة التالية (بدون قفز)",
+}: {
+  label: string;
+  value: number | string | null | undefined;
+  onChange: (v: number | null) => void;
+  allSteps: any[];
+  placeholder?: string;
+}) {
+  return (
+    <div>
+      <label className={LABEL}>{label}</label>
+      <select
+        value={value ?? ""}
+        onChange={e => onChange(e.target.value === "" ? null : Number(e.target.value))}
+        className={INPUT}
+      >
+        <option value="">{placeholder}</option>
+        {allSteps.map((s: any, idx: number) => {
+          const num = s.stepOrder ?? idx + 1;
+          const name = s.label || STEPS[s.type as StepType]?.label || s.type;
+          return (
+            <option key={s.id} value={num}>
+              {num}. {name}
+            </option>
+          );
+        })}
+      </select>
+    </div>
+  );
+}
+
 // ================================================================
 //  مكوّن اختيار خطوة جديدة (مبسط)
 // ================================================================
-function NewStepPicker({ onSelect, onCancel }: {
+function NewStepPicker({ onSelect, onCancel, allSteps = [] }: {
   onSelect: (type: StepType, config: any, label: string) => void;
   onCancel: () => void;
+  allSteps?: any[];
 }) {
   const [phase, setPhase] = useState<"pick" | "config">("pick");
   const [type, setType] = useState<StepType>("send_message");
@@ -743,7 +951,7 @@ function NewStepPicker({ onSelect, onCancel }: {
       </div>
 
       {/* حقول حسب النوع */}
-      <StepConfigFields type={type} config={config} upd={upd} />
+      <StepConfigFields type={type} config={config} upd={upd} allSteps={allSteps} />
 
       <div className="flex gap-2 pt-1">
         <button onClick={() => onSelect(type, config, label || meta.label)} className={`flex-1 ${BTN_PRIMARY}`}>
@@ -758,12 +966,19 @@ function NewStepPicker({ onSelect, onCancel }: {
 // ================================================================
 //  بطاقة خطوة (قابلة للتوسيع للتعديل)
 // ================================================================
-function StepCard({ step, index, isExpanded, onToggle, onSave, onDelete, totalSteps }: {
-  step: any; index: number; isExpanded: boolean;
+function StepCard({
+  step, index, displayNumber, allSteps, isExpanded, onToggle, onSave, onDelete,
+  onMoveUp, onMoveDown, onToggleEnabled, canMoveUp, canMoveDown,
+}: {
+  step: any; index: number; displayNumber: number; allSteps: any[]; isExpanded: boolean;
   onToggle: () => void;
   onSave: (type: StepType, config: any, label: string) => void;
   onDelete: () => void;
-  totalSteps: number;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  onToggleEnabled: () => void;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
 }) {
   const [config, setConfig] = useState<any>(() => {
     try { return typeof step.config === "string" ? JSON.parse(step.config) : (step.config || {}); } catch { return {}; }
@@ -773,6 +988,13 @@ function StepCard({ step, index, isExpanded, onToggle, onSave, onDelete, totalSt
   const meta = STEPS[type] || STEPS.send_message;
   const Icon = meta.icon;
   const upd = (k: string, v: any) => setConfig((c: any) => ({ ...c, [k]: v }));
+
+  useEffect(() => {
+    try {
+      setConfig(typeof step.config === "string" ? JSON.parse(step.config) : (step.config || {}));
+    } catch { setConfig({}); }
+    setLabel(step.label || "");
+  }, [step.id, step.config, step.label]);
 
   // ملخص خطوة مختصر
   const summary = useMemo(() => {
@@ -784,6 +1006,9 @@ function StepCard({ step, index, isExpanded, onToggle, onSave, onDelete, totalSt
     if (type === "delay") return config.delayMs ? `${config.delayMs / 1000} ثانية` : "";
     if (type === "goto_step") return `→ خطوة ${config.gotoStep ?? "?"}`;
     if (type === "wait_for_reply") return config.message ? config.message.substring(0, 40) : "انتظار رد";
+    if (type === "set_variable") return `${config.variableName || "?"} = ${config.variableValue || config.message || "?"}`;
+    if (type === "list_products") return config.productCategory || "كل المنتجات";
+    if (type === "create_order") return config.message ? config.message.substring(0, 40) : "إنشاء طلب";
     return "";
   }, [type, config]);
 
@@ -791,13 +1016,36 @@ function StepCard({ step, index, isExpanded, onToggle, onSave, onDelete, totalSt
     <div className={`rounded-xl border transition-all ${meta.bg} ${!step.enabled ? "opacity-40" : ""}`}>
       {/* الرأس */}
       <div className="flex items-center gap-2 p-3 cursor-pointer" onClick={onToggle}>
-        <div className="w-7 h-7 flex items-center justify-center bg-gray-900/80 rounded-lg text-[10px] font-bold text-gray-300 flex-shrink-0">{index + 1}</div>
+        <div className="w-7 h-7 flex items-center justify-center bg-gray-900/80 rounded-lg text-[10px] font-bold text-gray-300 flex-shrink-0">{displayNumber}</div>
         <Icon className={`w-4 h-4 flex-shrink-0 ${meta.color}`} />
         <div className="flex-1 min-w-0">
           <p className="text-sm font-medium text-white truncate">{step.label || meta.label}</p>
           {summary && !isExpanded && <p className="text-[11px] text-gray-400 truncate mt-0.5">{summary}</p>}
         </div>
         <div className="flex items-center gap-0.5">
+          <button
+            onClick={e => { e.stopPropagation(); onMoveUp(); }}
+            disabled={!canMoveUp}
+            className="p-1 text-gray-500 hover:text-white disabled:opacity-30 transition-colors"
+            title="تحريك لأعلى"
+          >
+            <ArrowUp className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={e => { e.stopPropagation(); onMoveDown(); }}
+            disabled={!canMoveDown}
+            className="p-1 text-gray-500 hover:text-white disabled:opacity-30 transition-colors"
+            title="تحريك لأسفل"
+          >
+            <ArrowDown className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={e => { e.stopPropagation(); onToggleEnabled(); }}
+            className={`p-1 transition-colors ${step.enabled ? "text-green-400 hover:text-green-300" : "text-gray-500 hover:text-white"}`}
+            title={step.enabled ? "تعطيل" : "تفعيل"}
+          >
+            {step.enabled ? <Power className="w-3.5 h-3.5" /> : <PowerOff className="w-3.5 h-3.5" />}
+          </button>
           <button onClick={e => { e.stopPropagation(); onDelete(); }} className="p-1 text-gray-500 hover:text-red-400 transition-colors"><Trash2 className="w-3.5 h-3.5" /></button>
           {isExpanded ? <ChevronUp className="w-4 h-4 text-gray-500" /> : <ChevronDown className="w-4 h-4 text-gray-500" />}
         </div>
@@ -812,7 +1060,7 @@ function StepCard({ step, index, isExpanded, onToggle, onSave, onDelete, totalSt
                 <label className={LABEL}>تسمية</label>
                 <input value={label} onChange={e => setLabel(e.target.value)} className={INPUT} placeholder={meta.label} />
               </div>
-              <StepConfigFields type={type} config={config} upd={upd} />
+              <StepConfigFields type={type} config={config} upd={upd} allSteps={allSteps} />
               <button onClick={() => onSave(type, config, label || meta.label)} className={`w-full ${BTN_PRIMARY}`}>
                 <Save className="w-4 h-4" /> حفظ التعديلات
               </button>
@@ -827,7 +1075,9 @@ function StepCard({ step, index, isExpanded, onToggle, onSave, onDelete, totalSt
 // ================================================================
 //  حقول إعدادات الخطوة (مشتركة بين الإضافة والتعديل)
 // ================================================================
-function StepConfigFields({ type, config, upd }: { type: StepType; config: any; upd: (k: string, v: any) => void }) {
+function StepConfigFields({ type, config, upd, allSteps = [] }: {
+  type: StepType; config: any; upd: (k: string, v: any) => void; allSteps?: any[];
+}) {
   switch (type) {
     case "send_message":
       return (
@@ -871,9 +1121,34 @@ function StepConfigFields({ type, config, upd }: { type: StepType; config: any; 
             <textarea value={config.message || ""} onChange={e => upd("message", e.target.value)} className={`${INPUT} resize-none`} rows={2} placeholder="أرسل ردك..." />
           </div>
           <div>
-            <label className={LABEL}>مهلة الانتظار (ثواني)</label>
-            <input type="number" value={config.timeoutMs ? config.timeoutMs / 1000 : 300} onChange={e => upd("timeoutMs", Number(e.target.value) * 1000)} className={INPUT} min={10} />
+            <label className={LABEL}>مهلة الانتظار (ثواني) — تنتهي الجلسة بعدها</label>
+            <input type="number" value={config.timeoutMs ? config.timeoutMs / 1000 : 86400} onChange={e => upd("timeoutMs", Number(e.target.value) * 1000)} className={INPUT} min={10} />
           </div>
+        </div>
+      );
+
+    case "list_products":
+      return (
+        <div className="space-y-2">
+          <div>
+            <label className={LABEL}>رسالة ترحيبية</label>
+            <input value={config.message || ""} onChange={e => upd("message", e.target.value)} className={INPUT} placeholder="📋 المنتجات المتاحة:" />
+          </div>
+          <div>
+            <label className={LABEL}>تصنيف (اختياري)</label>
+            <input value={config.productCategory || ""} onChange={e => upd("productCategory", e.target.value)} className={INPUT} placeholder="اتركه فارغاً لكل المنتجات" />
+          </div>
+        </div>
+      );
+
+    case "create_order":
+      return (
+        <div className="space-y-2">
+          <div>
+            <label className={LABEL}>رسالة التأكيد</label>
+            <input value={config.message || ""} onChange={e => upd("message", e.target.value)} className={INPUT} placeholder="✅ تم إنشاء طلبك رقم: {{_orderNumber}}" />
+          </div>
+          <p className="text-[10px] text-gray-500">يستخدم متغيرات مثل selectedProduct / product و totalPrice إن وُجدت</p>
         </div>
       );
 
@@ -895,9 +1170,9 @@ function StepConfigFields({ type, config, upd }: { type: StepType; config: any; 
             </select>
           </div>
           <div><label className={LABEL}>القيمة</label><input value={config.conditionValue || ""} onChange={e => upd("conditionValue", e.target.value)} className={INPUT} placeholder="نعم" /></div>
-          <div className="grid grid-cols-2 gap-2">
-            <div><label className={LABEL}>إذا صحيح ← خطوة رقم</label><input type="number" value={config.trueGotoStep ?? ""} onChange={e => upd("trueGotoStep", e.target.value ? Number(e.target.value) : null)} className={INPUT} min={0} placeholder="التالية" /></div>
-            <div><label className={LABEL}>إذا خطأ ← خطوة رقم</label><input type="number" value={config.falseGotoStep ?? ""} onChange={e => upd("falseGotoStep", e.target.value ? Number(e.target.value) : null)} className={INPUT} min={0} placeholder="التالية" /></div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <StepGotoSelect label="إذا صحيح ←" value={config.trueGotoStep} onChange={v => upd("trueGotoStep", v)} allSteps={allSteps} />
+            <StepGotoSelect label="إذا خطأ ←" value={config.falseGotoStep} onChange={v => upd("falseGotoStep", v)} allSteps={allSteps} />
           </div>
         </div>
       );
@@ -910,7 +1185,10 @@ function StepConfigFields({ type, config, upd }: { type: StepType; config: any; 
             <div><label className={LABEL}>العملة</label><input value={config.currency || ""} onChange={e => upd("currency", e.target.value)} className={INPUT} placeholder="ريال يمني" /></div>
           </div>
           <div><label className={LABEL}>تفاصيل الدفع</label><textarea value={config.paymentDetails || ""} onChange={e => upd("paymentDetails", e.target.value)} className={`${INPUT} resize-none`} rows={3} placeholder={"يرجى التحويل إلى:\nالحساب: 771040719\nجيب كاش"} /></div>
-          <div><label className={LABEL}>رسالة إثبات الدفع</label><input value={config.proofMessage || ""} onChange={e => upd("proofMessage", e.target.value)} className={INPUT} placeholder="أرسل صورة إثبات الدفع" /></div>
+          <div>
+            <label className={LABEL}>رسالة إثبات الدفع (توقف وتنتظر الرد إن وُجدت)</label>
+            <input value={config.proofMessage || ""} onChange={e => upd("proofMessage", e.target.value)} className={INPUT} placeholder="أرسل صورة إثبات الدفع" />
+          </div>
         </div>
       );
 
@@ -943,16 +1221,30 @@ function StepConfigFields({ type, config, upd }: { type: StepType; config: any; 
       return (
         <div className="space-y-2">
           <div><label className={LABEL}>اسم المتغير *</label><input value={config.variableName || ""} onChange={e => upd("variableName", e.target.value)} className={INPUT} placeholder="order_status" /></div>
-          <div><label className={LABEL}>القيمة *</label><input value={config.variableValue || config.message || ""} onChange={e => upd("message", e.target.value)} className={INPUT} placeholder="confirmed" /></div>
+          <div>
+            <label className={LABEL}>القيمة *</label>
+            <input
+              value={config.variableValue ?? config.message ?? ""}
+              onChange={e => {
+                upd("variableValue", e.target.value);
+                upd("message", e.target.value);
+              }}
+              className={INPUT}
+              placeholder="confirmed"
+            />
+          </div>
         </div>
       );
 
     case "goto_step":
       return (
-        <div>
-          <label className={LABEL}>رقم الخطوة للانتقال إليها</label>
-          <input type="number" value={config.gotoStep ?? ""} onChange={e => upd("gotoStep", Number(e.target.value))} className={INPUT} min={0} placeholder="رقم الخطوة" />
-        </div>
+        <StepGotoSelect
+          label="الخطوة للانتقال إليها"
+          value={config.gotoStep}
+          onChange={v => upd("gotoStep", v)}
+          allSteps={allSteps}
+          placeholder="اختر خطوة"
+        />
       );
 
     case "api_call":

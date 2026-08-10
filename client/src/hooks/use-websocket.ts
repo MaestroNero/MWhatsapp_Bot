@@ -210,6 +210,8 @@ export function useRealtimeSync() {
           queryClient.invalidateQueries({ queryKey: ["messages"] });
           queryClient.invalidateQueries({ queryKey: ["message-stats"] });
           queryClient.invalidateQueries({ queryKey: ["contacts"] });
+          queryClient.invalidateQueries({ queryKey: ["whatsapp-chats"] });
+          queryClient.invalidateQueries({ queryKey: ["whatsapp-chat-messages"] });
           queryClient.invalidateQueries({ queryKey: ["analytics-overview"] });
           queryClient.invalidateQueries({ queryKey: ["analytics-timeline"] });
           queryClient.invalidateQueries({ queryKey: ["analytics-heatmap"] });
@@ -219,7 +221,7 @@ export function useRealtimeSync() {
           queryClient.invalidateQueries({ queryKey: ["queue-stats"] });
           
           // Show notification for new incoming messages
-          if (msg.data?.senderName) {
+          if (msg.data?.senderName && msg.data?.direction !== "outbound") {
             toast({
               title: `رسالة جديدة من ${msg.data.senderName}`,
               description: msg.data.content?.substring(0, 80) || "رسالة جديدة",
@@ -292,6 +294,10 @@ export function useRealtimeSync() {
           queryClient.invalidateQueries({ queryKey: ["contacts"] });
           queryClient.invalidateQueries({ queryKey: ["messages"] });
           queryClient.invalidateQueries({ queryKey: ["message-stats"] });
+          queryClient.invalidateQueries({ queryKey: ["whatsapp-chats"] });
+          if (msg.data?.entity === "whatsapp-chats" || msg.data?.entity === "messages") {
+            queryClient.invalidateQueries({ queryKey: ["whatsapp-chat-messages"] });
+          }
           break;
       }
     },
@@ -300,16 +306,36 @@ export function useRealtimeSync() {
   return { isConnected };
 }
 
-// Hook for real-time messages (for specific conversation)
-export function useRealtimeMessages(phoneFilter?: string) {
+// Hook for real-time messages (for specific conversation / WhatsApp JID)
+export function useRealtimeMessages(conversationFilter?: string) {
   const [messages, setMessages] = useState<any[]>([]);
+
+  useEffect(() => {
+    setMessages([]);
+  }, [conversationFilter]);
 
   const { lastMessage } = useWebSocket({
     onMessage: (msg) => {
       if (msg.type === "message:new" && msg.data) {
-        // If filtering by phone, only add matching messages
-        if (phoneFilter && msg.data.senderPhone !== phoneFilter) return;
-        setMessages((prev) => [...prev, msg.data].slice(-200));
+        if (conversationFilter) {
+          const cid = msg.data.conversationId || "";
+          const phone = msg.data.senderPhone || "";
+          const matches =
+            cid === conversationFilter ||
+            phone === conversationFilter ||
+            cid.replace(/@.*/, "") === conversationFilter.replace(/@.*/, "") ||
+            (conversationFilter.includes("@") &&
+              (cid === conversationFilter ||
+                `${phone}@c.us` === conversationFilter ||
+                `${phone}@g.us` === conversationFilter));
+          if (!matches) return;
+        }
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === msg.data.id || m.messageId === msg.data.messageId)) {
+            return prev;
+          }
+          return [...prev, msg.data].slice(-200);
+        });
       }
     },
   });

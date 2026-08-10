@@ -59,6 +59,26 @@ interface Keyword {
 // ========================
 // API Hooks
 // ========================
+function useTelegramRuntimeStatus() {
+  return useQuery({
+    queryKey: ["telegramRuntimeStatus"],
+    queryFn: async () => {
+      const res = await fetch("/api/telegram/status", { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch telegram status");
+      return res.json() as Promise<{
+        isRunning: boolean;
+        isActive: boolean;
+        hasToken: boolean;
+        hasAdminId: boolean;
+        adminChatId: string | null;
+        forwardEnabled: boolean;
+        sessionCount: number;
+      }>;
+    },
+    refetchInterval: 5000,
+  });
+}
+
 function useTelegramConfig() {
   return useQuery({
     queryKey: ["telegramConfig"],
@@ -85,6 +105,7 @@ function useUpdateTelegramConfig() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["telegramConfig"] });
+      queryClient.invalidateQueries({ queryKey: ["telegramRuntimeStatus"] });
     },
   });
 }
@@ -484,6 +505,7 @@ function exportSettings(config: TelegramForm) {
 // ========================
 export default function TelegramSettings() {
   const { data: config, isLoading } = useTelegramConfig();
+  const { data: runtimeStatus } = useTelegramRuntimeStatus();
   const { data: stats } = useTelegramStats();
   const updateConfig = useUpdateTelegramConfig();
   const testConnection = useTestTelegram();
@@ -498,8 +520,10 @@ export default function TelegramSettings() {
   useEffect(() => {
     if (config) {
       setForm(config);
-      if (config.botToken) {
+      if (config.botToken && !String(config.botToken).includes("•")) {
         setTokenValidation(validateBotToken(config.botToken));
+      } else {
+        setTokenValidation(null);
       }
     }
   }, [config]);
@@ -507,8 +531,10 @@ export default function TelegramSettings() {
   async function handleSave() {
     if (!form) return;
     
-    if (form.botToken) {
-      const validation = validateBotToken(form.botToken);
+    const token = form.botToken || "";
+    const isMasked = token.includes("•") || token === "••••";
+    if (token && !isMasked) {
+      const validation = validateBotToken(token);
       if (!validation.isValid) {
         alert(validation.error);
         return;
@@ -517,7 +543,8 @@ export default function TelegramSettings() {
     
     setSaveStatus("saving");
     try {
-      const { id, createdAt, updatedAt, ...updateData } = form as any;
+      const { id, createdAt, updatedAt, botTokenSet, ...updateData } = form as any;
+      if (isMasked) delete updateData.botToken;
       await updateConfig.mutateAsync(updateData);
       setSaveStatus("saved");
       setTimeout(() => setSaveStatus("idle"), 2000);
@@ -539,7 +566,7 @@ export default function TelegramSettings() {
 
   function handleTokenChange(token: string) {
     setForm({ ...form!, botToken: token });
-    if (token) {
+    if (token && !token.includes("•")) {
       setTokenValidation(validateBotToken(token));
     } else {
       setTokenValidation(null);
@@ -624,7 +651,7 @@ export default function TelegramSettings() {
         >
           <div className="flex items-center justify-between flex-wrap gap-4">
             <div className="flex items-center gap-4">
-              {form.isActive ? (
+              {runtimeStatus?.isRunning ? (
                 <div className="relative">
                   <Bot className="w-10 h-10 text-blue-500" />
                   <span className="absolute -top-1 -right-1 w-3 h-3 bg-green-500 rounded-full border-2 border-background animate-pulse" />
@@ -634,17 +661,25 @@ export default function TelegramSettings() {
               )}
               <div>
                 <h2 className="text-xl font-bold">
-                  {form.isActive ? "البوت مفعّل ✓" : "البوت متوقف"}
+                  {runtimeStatus?.isRunning
+                    ? "البوت يعمل الآن ✓"
+                    : form.isActive
+                      ? "مفعّل في الإعدادات — بانتظار التشغيل"
+                      : "البوت متوقف"}
                 </h2>
                 <p className="text-muted-foreground">
-                  {form.isActive ? "يمكنك التحكم بالنظام من تلجرام" : "قم بتفعيل البوت للبدء"}
+                  {runtimeStatus?.isRunning
+                    ? `Polling نشط · جلسات: ${runtimeStatus.sessionCount}`
+                    : form.isActive
+                      ? "احفظ الإعدادات لتشغيل الـ polling فوراً"
+                      : "قم بتفعيل البوت ثم احفظ للبدء"}
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-2">
               <button
                 onClick={handleTest}
-                disabled={testConnection.isPending || !form.botToken}
+                disabled={testConnection.isPending || !(form.botToken || (form as any).botTokenSet)}
                 className="px-4 py-2.5 rounded-xl flex items-center gap-2 font-medium transition-colors bg-card border border-border hover:bg-card/80 disabled:opacity-50"
               >
                 {testConnection.isPending ? (

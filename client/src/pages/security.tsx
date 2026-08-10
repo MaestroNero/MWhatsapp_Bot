@@ -426,7 +426,7 @@ export default function SecurityPage() {
     if (selectedViolations.size === 0) return;
     if (!confirm("حذف " + selectedViolations.size + " مخالفة من السجل؟")) return;
     let count = 0;
-    for (const id of selectedViolations) {
+    for (const id of Array.from(selectedViolations)) {
       try { await removeViolation.mutateAsync(id); count++; } catch {}
     }
     toast({ title: "تم الحذف", description: "تم حذف " + count + " مخالفة" });

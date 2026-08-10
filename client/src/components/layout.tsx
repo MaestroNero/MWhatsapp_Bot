@@ -14,9 +14,9 @@ import {
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { useAuth } from "@/lib/auth";
-import { useQuery } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useWhatsApp } from "@/hooks/use-whatsapp";
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -27,48 +27,59 @@ interface LayoutProps {
   noPadding?: boolean;
 }
 
+const ROLE_RANK: Record<string, number> = { super_admin: 4, admin: 3, moderator: 2, viewer: 1 };
+
+function roleLabel(role: string) {
+  switch (role) {
+    case "super_admin": return "مدير أعلى";
+    case "admin": return "مدير";
+    case "moderator": return "مشرف";
+    default: return "مشاهد";
+  }
+}
+
 // Navigation groups for better organization
 const navGroups = [
   {
     title: "الرئيسية",
     items: [
-      { href: "/", label: "لوحة التحكم", icon: LayoutDashboard },
-      { href: "/conversations", label: "المحادثات", icon: MessageCircle },
-      { href: "/analytics", label: "التحليلات", icon: BarChart3 },
+      { href: "/", label: "لوحة التحكم", icon: LayoutDashboard, minRole: "viewer" },
+      { href: "/conversations", label: "المحادثات", icon: MessageCircle, minRole: "viewer" },
+      { href: "/analytics", label: "التحليلات", icon: BarChart3, minRole: "viewer" },
     ]
   },
   {
     title: "الرسائل",
     items: [
-      { href: "/rules", label: "القواعد", icon: Zap },
-      { href: "/templates", label: "القوالب", icon: FileText },
-      { href: "/broadcast", label: "الرسائل الجماعية", icon: MessageSquareText },
-      { href: "/scheduled", label: "الرسائل المجدولة", icon: Clock },
+      { href: "/rules", label: "القواعد", icon: Zap, minRole: "viewer" },
+      { href: "/templates", label: "القوالب", icon: FileText, minRole: "viewer" },
+      { href: "/broadcast", label: "الرسائل الجماعية", icon: MessageSquareText, minRole: "moderator" },
+      { href: "/scheduled", label: "الرسائل المجدولة", icon: Clock, minRole: "moderator" },
     ]
   },
   {
     title: "الأتمتة",
     items: [
-      { href: "/workflow", label: "بناء العمليات", icon: Workflow },
-      { href: "/ai-agents", label: "وكلاء AI", icon: Bot },
+      { href: "/workflow", label: "بناء العمليات", icon: Workflow, minRole: "admin" },
+      { href: "/ai-agents", label: "وكلاء AI", icon: Bot, minRole: "admin" },
     ]
   },
   {
     title: "الإدارة",
     items: [
-      { href: "/contacts", label: "جهات الاتصال", icon: Users },
-      { href: "/whatsapp", label: "WhatsApp", icon: Smartphone },
-      { href: "/security", label: "الحماية", icon: Shield },
-      { href: "/simulator", label: "المحاكي", icon: Send },
-      { href: "/logs", label: "السجلات", icon: FileText },
+      { href: "/contacts", label: "جهات الاتصال", icon: Users, minRole: "viewer" },
+      { href: "/whatsapp", label: "WhatsApp", icon: Smartphone, minRole: "moderator" },
+      { href: "/security", label: "الحماية", icon: Shield, minRole: "moderator" },
+      { href: "/simulator", label: "المحاكي", icon: Send, minRole: "moderator" },
+      { href: "/logs", label: "السجلات", icon: FileText, minRole: "moderator" },
     ]
   },
   {
     title: "الإعدادات",
     items: [
-      { href: "/bot-settings", label: "إعدادات البوت", icon: Sliders },
-      { href: "/telegram-settings", label: "بوت تلجرام", icon: Send },
-      { href: "/settings", label: "الإعدادات العامة", icon: Settings },
+      { href: "/bot-settings", label: "إعدادات البوت", icon: Sliders, minRole: "admin" },
+      { href: "/telegram-settings", label: "بوت تلجرام", icon: Send, minRole: "admin" },
+      { href: "/settings", label: "الإعدادات العامة", icon: Settings, minRole: "admin" },
     ]
   },
 ];
@@ -81,18 +92,15 @@ export function Layout({ children, noPadding }: LayoutProps) {
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const isMobile = useIsMobile();
-  
-  // WhatsApp status check
-  const { data: whatsappStatus } = useQuery({
-    queryKey: ["whatsapp-status-global"],
-    queryFn: async () => {
-      const res = await fetch("/api/whatsapp/status", { credentials: "include" });
-      if (!res.ok) return { isReady: false };
-      return res.json();
-    },
-    refetchInterval: 10000,
-  });
+  const { status: whatsappStatus } = useWhatsApp();
   const isConnected = whatsappStatus?.isReady;
+  const userRank = ROLE_RANK[user?.role || "viewer"] || 0;
+  const visibleGroups = navGroups
+    .map((g) => ({
+      ...g,
+      items: g.items.filter((item) => userRank >= (ROLE_RANK[item.minRole] || 0)),
+    }))
+    .filter((g) => g.items.length > 0);
 
   // Close mobile menu on route change
   useEffect(() => {
@@ -152,7 +160,7 @@ export function Layout({ children, noPadding }: LayoutProps) {
         "flex-1 overflow-y-auto scrollbar-thin",
         isMobileView ? "px-3 py-4" : "px-3 py-4"
       )}>
-        {navGroups.map((group, groupIdx) => {
+        {visibleGroups.map((group, groupIdx) => {
           const isGroupCollapsed = collapsedGroups.includes(group.title);
           
           return (
@@ -278,7 +286,7 @@ export function Layout({ children, noPadding }: LayoutProps) {
                 {(!isSidebarCollapsed || isMobileView) && (
                   <div className="text-right">
                     <div className="font-medium text-foreground">{user.displayName}</div>
-                    <div className="text-xs text-muted-foreground">{user.role === "admin" ? "مدير" : "مستخدم"}</div>
+                    <div className="text-xs text-muted-foreground">{roleLabel(user.role)}</div>
                   </div>
                 )}
               </div>

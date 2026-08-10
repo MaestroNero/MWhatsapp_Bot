@@ -1,10 +1,10 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 
-// Generic fetch hook
+// Generic fetch hook — include full path in queryKey so filters/limit refetch correctly
 function useFetch<T>(key: string, path: string, enabled = true, refetchInterval?: number | false) {
   return useQuery<T>({
-    queryKey: [key],
+    queryKey: [key, path],
     queryFn: async () => {
       const res = await fetch(path, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to fetch");
@@ -16,18 +16,88 @@ function useFetch<T>(key: string, path: string, enabled = true, refetchInterval?
 }
 
 // ============ MESSAGES ============
-export function useMessages(filters?: { platform?: string; status?: string; search?: string; limit?: number }) {
+export function useMessages(
+  filters?: {
+    platform?: string;
+    status?: string;
+    search?: string;
+    limit?: number;
+    conversationId?: string;
+  },
+  enabled = true,
+) {
   const params = new URLSearchParams();
   if (filters?.platform) params.set("platform", filters.platform);
   if (filters?.status) params.set("status", filters.status);
   if (filters?.search) params.set("search", filters.search);
   if (filters?.limit) params.set("limit", String(filters.limit));
+  if (filters?.conversationId) params.set("conversationId", filters.conversationId);
   const query = params.toString() ? `?${params}` : "";
-  return useFetch<any[]>("messages", `/api/messages${query}`, true, 3000);
+  return useFetch<any[]>("messages", `/api/messages${query}`, enabled, enabled ? 15000 : false);
 }
 
 export function useMessageStats() {
   return useFetch<{ total: number; success: number; error: number; processing: number; today: number }>("message-stats", "/api/messages/stats", true, 5000);
+}
+
+export type WhatsAppChatListItem = {
+  id: string;
+  name: string;
+  isGroup: boolean;
+  unreadCount: number;
+  timestamp: number;
+  lastMessage: string;
+  lastMessageFromMe: boolean;
+  pinned: boolean;
+  archived: boolean;
+};
+
+/** Live WhatsApp Web chat list */
+export function useWhatsAppChats(enabled = true) {
+  return useQuery<WhatsAppChatListItem[]>({
+    queryKey: ["whatsapp-chats"],
+    queryFn: async () => {
+      const res = await fetch("/api/whatsapp/chats", { credentials: "include" });
+      if (res.status === 503) return [];
+      if (!res.ok) throw new Error("Failed to fetch WhatsApp chats");
+      const data = await res.json();
+      return Array.isArray(data) ? data : data.chats || [];
+    },
+    enabled,
+    staleTime: 12000,
+    refetchInterval: enabled ? 20000 : false,
+  });
+}
+
+/** Per-chat history via WhatsApp fetchMessages */
+export function useWhatsAppChatMessages(chatId: string | null, enabled = true) {
+  return useQuery<{ messages: any[]; hasMore: boolean }>({
+    queryKey: ["whatsapp-chat-messages", chatId],
+    queryFn: async () => {
+      if (!chatId) return { messages: [], hasMore: false };
+      const res = await fetch(
+        `/api/whatsapp/chats/${encodeURIComponent(chatId)}/messages?limit=50`,
+        { credentials: "include" },
+      );
+      if (res.status === 503) return { messages: [], hasMore: false };
+      if (!res.ok) throw new Error("Failed to fetch chat messages");
+      return res.json();
+    },
+    enabled: enabled && !!chatId,
+  });
+}
+
+export async function markWhatsAppChatSeen(chatId: string) {
+  await apiRequest("POST", `/api/whatsapp/chats/${encodeURIComponent(chatId)}/seen`, {});
+}
+
+export async function fetchOlderWhatsAppMessages(chatId: string, beforeMessageId: string, limit = 50) {
+  const res = await fetch(
+    `/api/whatsapp/chats/${encodeURIComponent(chatId)}/messages?limit=${limit}&before=${encodeURIComponent(beforeMessageId)}`,
+    { credentials: "include" },
+  );
+  if (!res.ok) throw new Error("Failed to fetch older messages");
+  return res.json() as Promise<{ messages: any[]; hasMore: boolean }>;
 }
 
 // ============ ANALYTICS ============
@@ -514,7 +584,10 @@ export function useWorkflow(id: number | null) {
 export function useWorkflowMutations() {
   const qc = useQueryClient();
   const create = useMutation({
-    mutationFn: (data: any) => apiRequest("POST", "/api/workflows", data),
+    mutationFn: async (data: any) => {
+      const res = await apiRequest("POST", "/api/workflows", data);
+      return res.json();
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["workflows"] }),
   });
   const update = useMutation({
@@ -541,6 +614,15 @@ export function useWorkflowSessions(filters?: { workflowId?: number; status?: st
   if (filters?.status) params.set("status", filters.status);
   const query = params.toString() ? `?${params}` : "";
   return useFetch<any[]>("workflow-sessions", `/api/workflow-sessions${query}`, true, 5000);
+}
+
+export function useWorkflowSessionMutations() {
+  const qc = useQueryClient();
+  const cancel = useMutation({
+    mutationFn: (id: number) => apiRequest("DELETE", `/api/workflow-sessions/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["workflow-sessions"] }),
+  });
+  return { cancel };
 }
 
 // ============ PRODUCTS ============

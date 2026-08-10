@@ -513,14 +513,14 @@ export default function RulesPage() {
   }, []);
 
   const handleBulkActivate = useCallback(async () => {
-    for (const id of selectedRules) {
+    for (const id of Array.from(selectedRules)) {
       await update.mutateAsync({ id, data: { isActive: true } });
     }
     setSelectedRules(new Set());
   }, [selectedRules, update]);
 
   const handleBulkDeactivate = useCallback(async () => {
-    for (const id of selectedRules) {
+    for (const id of Array.from(selectedRules)) {
       await update.mutateAsync({ id, data: { isActive: false } });
     }
     setSelectedRules(new Set());
@@ -534,7 +534,7 @@ export default function RulesPage() {
       variant: "danger",
       confirmText: "حذف الكل",
       onConfirm: async () => {
-        for (const id of selectedRules) {
+        for (const id of Array.from(selectedRules)) {
           await remove.mutateAsync(id);
         }
         setSelectedRules(new Set());

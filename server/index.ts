@@ -1,5 +1,7 @@
 import "dotenv/config";
 import express, { type Request, Response, NextFunction } from "express";
+import helmet from "helmet";
+import cors from "cors";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
 import { createServer } from "http";
@@ -7,8 +9,42 @@ import { whatsappService } from "./integrations/whatsapp";
 import { wsManager } from "./websocket";
 import { pool } from "./db";
 
+if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 16) {
+  console.error("❌ SESSION_SECRET is missing or too short. Set a strong secret in .env");
+  process.exit(1);
+}
+if (!process.env.WEBHOOK_SECRET || process.env.WEBHOOK_SECRET.length < 8) {
+  console.error("❌ WEBHOOK_SECRET is missing or too short. Set a strong secret in .env");
+  process.exit(1);
+}
+
 const app = express();
 const httpServer = createServer(app);
+
+// Behind reverse proxies (for correct rate-limit IPs)
+app.set("trust proxy", 1);
+
+app.use(
+  helmet({
+    contentSecurityPolicy: process.env.NODE_ENV === "production" ? undefined : false,
+    crossOriginEmbedderPolicy: false,
+  }),
+);
+
+const corsOrigins = (process.env.CORS_ORIGINS || "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+app.use(
+  cors({
+    origin: corsOrigins.length
+      ? corsOrigins
+      : process.env.NODE_ENV === "production"
+        ? false
+        : true,
+    credentials: true,
+  }),
+);
 
 // Initialize WebSocket server
 wsManager.initialize(httpServer);
@@ -21,14 +57,14 @@ declare module "http" {
 
 app.use(
   express.json({
-    limit: "50mb",
+    limit: "8mb",
     verify: (req, _res, buf) => {
       req.rawBody = buf;
     },
   }),
 );
 
-app.use(express.urlencoded({ extended: false, limit: "50mb" }));
+app.use(express.urlencoded({ extended: false, limit: "8mb" }));
 
 export function log(message: string, source = "express") {
   const formattedTime = new Date().toLocaleTimeString("en-US", {
@@ -44,23 +80,12 @@ export function log(message: string, source = "express") {
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
-
-  const originalResJson = res.json;
-  res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
-    return originalResJson.apply(res, [bodyJson, ...args]);
-  };
 
   res.on("finish", () => {
     const duration = Date.now() - start;
     if (path.startsWith("/api")) {
-      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
-      }
-
-      log(logLine);
+      // Avoid logging response bodies (tokens, API keys, message content)
+      log(`${req.method} ${path} ${res.statusCode} in ${duration}ms`);
     }
   });
 
@@ -134,4 +159,23 @@ app.use((req, res, next) => {
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
+
+  // WhatsApp/Puppeteer can throw after LOGOUT (detached Frame). Keep API alive.
+  process.on("unhandledRejection", (reason: any) => {
+    const msg = String(reason?.message || reason || "");
+    if (msg.includes("detached Frame") || msg.includes("Target closed") || msg.includes("Session closed")) {
+      console.error("[Server] Suppressed WhatsApp/Puppeteer rejection:", msg);
+      return;
+    }
+    console.error("[Server] Unhandled rejection:", reason);
+  });
+  process.on("uncaughtException", (err: Error) => {
+    const msg = err?.message || String(err);
+    if (msg.includes("detached Frame") || msg.includes("Target closed") || msg.includes("Session closed")) {
+      console.error("[Server] Suppressed WhatsApp/Puppeteer exception:", msg);
+      return;
+    }
+    console.error("[Server] Uncaught exception:", err);
+    shutdown("uncaughtException");
+  });
 })();

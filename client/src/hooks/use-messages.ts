@@ -63,7 +63,8 @@ export function useSimulateWebhook() {
       return responseData;
     },
     onSuccess: () => {
-      // Invalidate the message list to show the new simulated webhook instantly
+      // Align with use-api / realtime invalidation keys
+      queryClient.invalidateQueries({ queryKey: ["messages"] });
       queryClient.invalidateQueries({ queryKey: [api.messages.list.path] });
     },
   });

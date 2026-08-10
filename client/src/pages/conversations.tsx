@@ -1,6 +1,13 @@
 import { useState, useRef, useMemo, useCallback, useEffect } from "react";
 import { Layout } from "@/components/layout";
-import { useMessages, useContacts } from "@/hooks/use-api";
+import {
+  useContacts,
+  useWhatsAppChats,
+  useWhatsAppChatMessages,
+  useMessages,
+  markWhatsAppChatSeen,
+  fetchOlderWhatsAppMessages,
+} from "@/hooks/use-api";
 import { useWebSocket, useRealtimeMessages } from "@/hooks/use-websocket";
 import { useWhatsApp } from "@/hooks/use-whatsapp";
 import { useToast } from "@/hooks/use-toast";
@@ -20,6 +27,16 @@ import {
   ChevronUp, Sparkles, Shield, Type, Upload
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import {
+  MediaPreview,
+  getMediaSettings,
+  setMediaSettings,
+  type Message,
+  type Conversation,
+  type FilterType,
+  type SectionTab,
+} from "@/features/conversations";
+import { VirtualConversationList } from "@/features/conversations/components/VirtualConversationList";
 
 // ═══════════════════════════════════════════
 // LOGGER (Task 7)
@@ -87,8 +104,43 @@ function sanitizeContent(text: string): string {
     .replace(/on\w+=/gi, "");
 }
 
+/** Clean chat-list / bubble content (hide base64 / protocol junk) */
+function cleanMessageContent(text: string, truncateAt = 0): string {
+  const t = sanitizeContent(text || "").trim();
+  if (!t) return truncateAt ? "…" : "";
+  if (
+    t.length > 80 &&
+    (/^\/9j\//.test(t) || /^iVBOR/.test(t) || /^data:image\//i.test(t) || /^[A-Za-z0-9+/=\s]{100,}$/.test(t.slice(0, 200)))
+  ) {
+    return "📷 صورة";
+  }
+  const labels: Record<string, string> = {
+    "[image]": "📷 صورة",
+    "[video]": "🎬 فيديو",
+    "[ptt]": "🎤 رسالة صوتية",
+    "[audio]": "🎵 مقطع صوتي",
+    "[document]": "📄 مستند",
+    "[sticker]": "ملصق",
+    "[call_log]": "📞 مكالمة",
+    "[gp2]": "إشعار مجموعة",
+    "[e2e_notification]": "إشعار",
+    "[location]": "📍 موقع",
+  };
+  const labeled = labels[t.toLowerCase()];
+  if (labeled) return labeled;
+  if (truncateAt > 0 && t.length > truncateAt) return t.slice(0, truncateAt - 1) + "…";
+  return t;
+}
+
+function formatChatPreview(text: string): string {
+  return cleanMessageContent(text, 60);
+}
+
 function maskPhoneForDisplay(phone: string, showFull = false): string {
   if (showFull || !phone || phone.length < 6) return phone || "غير معروف";
+  // Hide raw WhatsApp JIDs in list by default
+  if (phone.includes("@g.us")) return "مجموعة";
+  if (phone.includes("@")) return "محادثة واتساب";
   return phone.slice(0, 4) + "••••" + phone.slice(-3);
 }
 
@@ -198,144 +250,6 @@ const DEFAULT_QUICK_REPLIES = [
 ];
 
 // ═══════════════════════════════════════════
-// TYPES
-// ═══════════════════════════════════════════
-interface Message {
-  id: number;
-  messageId?: string;
-  senderPhone: string;
-  senderName: string | null;
-  content: string;
-  messageType: string;
-  status: string;
-  direction: string;
-  isGroup: boolean;
-  groupName: string | null;
-  conversationId: string | null;
-  aiResponse: string | null;
-  metadata: any;
-  createdAt: string;
-}
-
-interface Conversation {
-  phone: string;
-  name: string;
-  lastMessage: string;
-  lastMessageTime: string;
-  unreadCount: number;
-  isGroup: boolean;
-  groupName: string | null;
-  status: string;
-  messages: Message[];
-  hasFailedMessages: boolean;
-  isStarred: boolean;
-  isPinned: boolean;
-  isMuted: boolean;
-}
-
-type FilterType = "all" | "unread" | "groups" | "private" | "starred" | "failed";
-type SectionTab = "all" | "people" | "groups";
-
-// ═══════════════════════════════════════════
-// SUB-COMPONENTS
-// ═══════════════════════════════════════════
-
-// ═══════════════════════════════════════════
-// MEDIA AUTO-DOWNLOAD SETTINGS
-// ═══════════════════════════════════════════
-function getMediaSettings(): { images: boolean; videos: boolean; audio: boolean; documents: boolean; maxSizeMB: number } {
-  try {
-    const stored = localStorage.getItem("mediaAutoDownload");
-    if (stored) return JSON.parse(stored);
-  } catch {}
-  return { images: true, videos: true, audio: true, documents: true, maxSizeMB: 50 };
-}
-
-function shouldAutoDownload(mediaType?: string): boolean {
-  const settings = getMediaSettings();
-  if (!mediaType) return false;
-  if (mediaType === "image" || mediaType === "sticker") return settings.images;
-  if (mediaType === "video") return settings.videos;
-  if (mediaType === "audio" || mediaType === "ptt") return settings.audio;
-  if (mediaType === "document") return settings.documents;
-  return true;
-}
-
-// ═══════════════════════════════════════════
-// MEDIA PREVIEW COMPONENT
-// ═══════════════════════════════════════════
-function MediaPreview({ metadata, messageType, onImageClick }: { metadata: any; messageType: string; onImageClick?: (url: string) => void }) {
-  if (!metadata?.hasMedia || !metadata?.mediaUrl) return null;
-
-  const mediaUrl = metadata.mediaUrl;
-  const type = metadata.mediaType || messageType;
-  const filename = metadata.mediaFilename || "ملف";
-  const autoDownload = shouldAutoDownload(type);
-
-  // Image
-  if (type === "image" || type === "sticker") {
-    return (
-      <div className="mb-2 rounded-lg overflow-hidden cursor-pointer group" onClick={() => onImageClick?.(mediaUrl)}>
-        <img src={mediaUrl} alt={filename} loading="lazy"
-          className="max-w-full max-h-[300px] object-contain rounded-lg hover:opacity-90 transition-opacity group-hover:ring-2 group-hover:ring-primary" />
-        <div className="text-xs text-muted-foreground mt-1 text-center">اضغط لتكبير الصورة</div>
-      </div>
-    );
-  }
-
-  // Video
-  if (type === "video") {
-    return (
-      <div className="mb-2 rounded-lg overflow-hidden group">
-        <video src={mediaUrl} controls className="max-w-full max-h-[300px] rounded-lg group-hover:ring-2 group-hover:ring-primary" preload={autoDownload ? "metadata" : "none"}>
-          المتصفح لا يدعم تشغيل الفيديو
-        </video>
-        <div className="text-xs text-muted-foreground mt-1 text-center">اضغط لتشغيل الفيديو</div>
-      </div>
-    );
-  }
-
-  // Audio / Voice note (ptt)
-  if (type === "audio" || type === "ptt") {
-    return (
-      <div className="mb-2 group">
-        <audio src={mediaUrl} controls className="w-full max-w-[280px] group-hover:ring-2 group-hover:ring-primary" preload={autoDownload ? "metadata" : "none"} />
-        <div className="text-xs text-muted-foreground mt-1 text-center">اضغط لتشغيل الصوت</div>
-      </div>
-    );
-  }
-
-  // Document / File
-  if (type === "document") {
-    return (
-      <div className="mb-2">
-        <a href={mediaUrl} download={filename} target="_blank" rel="noopener noreferrer"
-          className="flex items-center gap-2 bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg px-3 py-2 transition-colors group">
-          <FileText className="w-8 h-8 text-primary/60 flex-shrink-0" />
-          <div className="flex-1 min-w-0">
-            <p className="text-sm truncate text-foreground/80 group-hover:text-foreground">{filename}</p>
-            <p className="text-[10px] text-muted-foreground">مستند • اضغط للتحميل</p>
-          </div>
-          <Download className="w-4 h-4 text-muted-foreground/50 group-hover:text-primary transition-colors" />
-        </a>
-      </div>
-    );
-  }
-
-  // Fallback — unknown media type
-  return (
-    <div className="mb-2">
-      <a href={mediaUrl} download={filename} target="_blank" rel="noopener noreferrer"
-        className="flex items-center gap-2 bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg px-3 py-2 transition-colors">
-        <Paperclip className="w-5 h-5 text-muted-foreground" />
-        <span className="text-sm text-foreground/70">{filename}</span>
-        <Download className="w-4 h-4 text-muted-foreground/50 mr-auto" />
-      </a>
-    </div>
-  );
-}
-
-// ═══════════════════════════════════════════
 // IMAGE LIGHTBOX COMPONENT
 // ═══════════════════════════════════════════
 function ImageLightbox({ url, onClose }: { url: string; onClose: () => void }) {
@@ -402,10 +316,9 @@ function MessageStatusIcon({ status }: { status: string }) {
 function UnreadBadge({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
-    <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }}
-      className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-primary text-primary-foreground text-[11px] font-bold">
+    <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#25d366] text-[#111b21] text-[11px] font-bold tabular-nums">
       {count > 99 ? "99+" : count}
-    </motion.span>
+    </span>
   );
 }
 
@@ -868,6 +781,7 @@ export default function ConversationsPage() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [showFilters, setShowFilters] = useState(false);
+  const [mediaAutoDl, setMediaAutoDl] = useState(getMediaSettings);
   const [showPhoneNumbers, setShowPhoneNumbers] = useState(false);
   const [starredPhones, setStarredPhones] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem("starred-conversations") || "[]")); } catch { return new Set(); }
@@ -1004,16 +918,8 @@ export default function ConversationsPage() {
     return () => { window.removeEventListener("online", onOnline); window.removeEventListener("offline", onOffline); };
   }, []);
 
-  // Data Fetching with cache
-  const [rawMessages, setRawMessages] = useState<any[]>(() => {
-    try {
-      const cached = localStorage.getItem("chat-messages-cache");
-      return cached ? JSON.parse(cached) : [];
-    } catch {
-      return [];
-    }
-  });
-  // Contacts caching
+  // ── WhatsApp Web style data sources ──
+  const { data: contacts = [] } = useContacts();
   const [cachedContacts, setCachedContacts] = useState<any[]>(() => {
     try {
       const cached = localStorage.getItem("contacts-cache");
@@ -1022,75 +928,85 @@ export default function ConversationsPage() {
       return [];
     }
   });
-  const [isLoading, setIsLoading] = useState(rawMessages.length === 0);
-  const [isError, setIsError] = useState(false);
-  const [fetchError, setFetchError] = useState<string | null>(null);
-  const [refetchFlag, setRefetchFlag] = useState(0);
-
-  // Always fetch from server on page load
-  const messagesQuery = useMessages({ limit: messageLimit });
-  const [usingCache, setUsingCache] = useState(false);
-
-  // Background sync: auto-refresh every 60s
-  useEffect(() => {
-    if (messagesQuery.isLoading) {
-      setIsLoading(true);
-      setUsingCache(false);
-    } else if (messagesQuery.isError) {
-      // If fetch fails, fallback to cache
-      try {
-        const cached = localStorage.getItem("chat-messages-cache");
-        if (cached) {
-          setRawMessages(JSON.parse(cached));
-          setUsingCache(true);
-        }
-      } catch {}
-      setIsLoading(false);
-      setIsError(true);
-      setFetchError(messagesQuery.error ? String(messagesQuery.error) : null);
-    } else if (messagesQuery.data) {
-      // Merge new messages with cache
-      let merged = [...messagesQuery.data];
-      try {
-        const cached = localStorage.getItem("chat-messages-cache");
-        if (cached) {
-          const cachedArr = JSON.parse(cached);
-          for (const msg of cachedArr) {
-            if (!merged.find((m: any) => m.id === msg.id)) merged.push(msg);
-          }
-        }
-      } catch {}
-      setRawMessages(merged);
-      setIsLoading(false);
-      setIsError(false);
-      setFetchError(null);
-      setUsingCache(false);
-      try {
-        localStorage.setItem("chat-messages-cache", JSON.stringify(merged));
-      } catch {}
-    }
-    // Background sync every 60s
-    const interval = setInterval(() => {
-      if (!messagesQuery.isLoading && !messagesQuery.isError) {
-        // Trigger refetch
-        setRefetchFlag(f => f + 1);
-      }
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [messageLimit, refetchFlag, messagesQuery.data, messagesQuery.isLoading, messagesQuery.isError, messagesQuery.error]);
-
-  // Manual refetch
-  const refetch = () => setRefetchFlag(f => f + 1);
-
-  const { data: contacts = [] } = useContacts();
   useEffect(() => {
     if (contacts.length > 0) {
       setCachedContacts(contacts);
-      try {
-        localStorage.setItem("contacts-cache", JSON.stringify(contacts));
-      } catch {}
+      try { localStorage.setItem("contacts-cache", JSON.stringify(contacts)); } catch {}
     }
   }, [contacts]);
+
+  const chatsQuery = useWhatsAppChats(waReady);
+  const chatMessagesQuery = useWhatsAppChatMessages(selectedPhone, waReady && !!selectedPhone);
+  const waThreadReady =
+    waReady &&
+    !!selectedPhone &&
+    !chatMessagesQuery.isLoading &&
+    !chatMessagesQuery.isFetching &&
+    Array.isArray(chatMessagesQuery.data?.messages) &&
+    (chatMessagesQuery.data?.messages.length || 0) > 0;
+  // DB fallback only when WhatsApp thread is unavailable
+  const dbFallbackQuery = useMessages(
+    { conversationId: selectedPhone || undefined, limit: messageLimit },
+    !!selectedPhone && !waThreadReady,
+  );
+  const dbListQuery = useMessages(
+    { platform: "whatsapp", limit: 300 },
+    waReady && (chatsQuery.data?.length || 0) === 0,
+  );
+
+  const [threadMessages, setThreadMessages] = useState<any[]>([]);
+  const [chatHasMore, setChatHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isError, setIsError] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [usingCache, setUsingCache] = useState(false);
+
+  useEffect(() => {
+    if (waReady) {
+      setIsLoading(chatsQuery.isLoading);
+      setIsError(!!chatsQuery.isError);
+      setFetchError(chatsQuery.error ? String(chatsQuery.error) : null);
+      setUsingCache(false);
+    } else {
+      setIsLoading(false);
+      setIsError(false);
+      setFetchError(null);
+      setUsingCache(true);
+    }
+  }, [waReady, chatsQuery.isLoading, chatsQuery.isError, chatsQuery.error]);
+
+  // Hydrate open chat thread from WhatsApp fetchMessages (or DB fallback)
+  useEffect(() => {
+    if (!selectedPhone) {
+      setThreadMessages([]);
+      setChatHasMore(false);
+      return;
+    }
+    // Don't overwrite while loading older pages
+    if (loadingOlder) return;
+    const waMsgs = chatMessagesQuery.data?.messages;
+    if (waMsgs && waMsgs.length > 0) {
+      setThreadMessages(waMsgs);
+      setChatHasMore(!!chatMessagesQuery.data?.hasMore);
+      return;
+    }
+    // Wait for WA fetch to settle before falling back to DB
+    if (waReady && (chatMessagesQuery.isLoading || chatMessagesQuery.isFetching)) return;
+    if (dbFallbackQuery.data) {
+      const msgs = [...dbFallbackQuery.data].reverse();
+      setThreadMessages(msgs);
+      setChatHasMore(dbFallbackQuery.data.length >= messageLimit);
+    }
+  }, [selectedPhone, chatMessagesQuery.data, chatMessagesQuery.isLoading, chatMessagesQuery.isFetching, dbFallbackQuery.data, messageLimit, waReady, loadingOlder]);
+
+  const refetch = useCallback(() => {
+    chatsQuery.refetch();
+    chatMessagesQuery.refetch();
+    queryClient.invalidateQueries({ queryKey: ["whatsapp-chats"] });
+    queryClient.invalidateQueries({ queryKey: ["whatsapp-chat-messages"] });
+  }, [queryClient]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const { isConnected: wsConnected } = useWebSocket();
   const { messages: realtimeMessages } = useRealtimeMessages(selectedPhone || undefined);
   const prevMsgCountRef = useRef(0);
@@ -1108,7 +1024,6 @@ export default function ConversationsPage() {
 
   // Feature 1: Simulate typing indicator via WebSocket events
   useEffect(() => {
-    // Listen for typing events from WebSocket
     const handleTyping = (e: CustomEvent) => {
       const phone = e.detail?.phone;
       if (!phone) return;
@@ -1134,32 +1049,75 @@ export default function ConversationsPage() {
     const currentCount = realtimeMessages.length;
     if (currentCount > prevMsgCountRef.current && prevMsgCountRef.current > 0 && soundEnabled) {
       const lastMsg = realtimeMessages[realtimeMessages.length - 1];
-      if (lastMsg && lastMsg.direction === "inbound" && !mutedPhones.has(lastMsg.senderPhone)) {
+      if (lastMsg && lastMsg.direction === "inbound" && !mutedPhones.has(lastMsg.senderPhone) && !mutedPhones.has(selectedPhone || "")) {
         notificationSound.play();
       }
     }
     prevMsgCountRef.current = currentCount;
-  }, [realtimeMessages.length, soundEnabled, mutedPhones]);
+  }, [realtimeMessages.length, soundEnabled, mutedPhones, selectedPhone]);
 
-  // Build Conversations from messages
-  const conversations = useMemo(() => {
-    logger.log(LOG_LEVELS.DEBUG, "Building conversations", { messageCount: rawMessages.length });
-    const map = new Map<string, Conversation>();
-    const allMessages = [...rawMessages];
-
+  // Merge realtime into open thread
+  const openThreadMessages = useMemo(() => {
+    const all = [...threadMessages];
     for (const rm of realtimeMessages) {
-      if (!allMessages.find((m: any) => m.id === rm.id || m.messageId === rm.messageId)) {
-        allMessages.push(rm);
+      if (!all.find((m: any) => m.id === rm.id || m.messageId === rm.messageId)) {
+        all.push(rm);
       }
     }
+    return all.sort((a: any, b: any) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  }, [threadMessages, realtimeMessages]);
 
+  // Build Conversations: WhatsApp chat list when available, else DB
+  const conversations = useMemo(() => {
+    const liveChats = chatsQuery.data || [];
+    if (waReady && liveChats.length > 0) {
+      return liveChats
+        .filter((c) => !c.archived && !archivedPhones.has(c.id))
+        .map((c) => {
+          const msgs = selectedPhone === c.id ? openThreadMessages : [];
+          return {
+            phone: c.id,
+            name: c.name || c.id,
+            lastMessage: typeof c.lastMessage === "string" ? c.lastMessage : "",
+            lastMessageTime: c.timestamp
+              ? new Date(c.timestamp).toISOString()
+              : new Date(0).toISOString(),
+            unreadCount: c.unreadCount || 0,
+            isGroup: !!c.isGroup,
+            groupName: c.isGroup ? c.name : undefined,
+            status: "success",
+            messages: msgs as Message[],
+            hasFailedMessages: false,
+            isStarred: starredPhones.has(c.id),
+            isPinned: pinnedPhones.has(c.id) || !!c.pinned,
+            isMuted: mutedPhones.has(c.id),
+          } as Conversation;
+        })
+        .sort((a, b) => {
+          if (a.isPinned && !b.isPinned) return -1;
+          if (!a.isPinned && b.isPinned) return 1;
+          return new Date(b.lastMessageTime).getTime() - new Date(a.lastMessageTime).getTime();
+        });
+    }
+
+    // Fallback: reconstruct from DB (WA disconnected OR getChats empty/failing)
+    const map = new Map<string, Conversation>();
+    const allMessages = [
+      ...(dbListQuery.data || []),
+      ...(dbFallbackQuery.data || []),
+    ];
+    for (const rm of realtimeMessages) {
+      if (!allMessages.find((m: any) => m.id === rm.id || m.messageId === rm.messageId)) allMessages.push(rm);
+    }
     for (const msg of allMessages) {
-      const key = msg.isGroup
-        ? (msg.conversationId || msg.groupName || msg.senderPhone)
-        : (msg.senderPhone || msg.conversationId || "unknown");
-
+      const key =
+        msg.conversationId ||
+        (msg.isGroup
+          ? (msg.groupName || msg.senderPhone)
+          : (msg.senderPhone ? `${String(msg.senderPhone).replace(/@.*/, "")}@c.us` : null)) ||
+        "unknown";
       if (!map.has(key)) {
-        const contact = contacts.find((c: any) => c.phone === msg.senderPhone);
+        const contact = (contacts.length ? contacts : cachedContacts).find((c: any) => c.phone === msg.senderPhone || key.includes(c.phone));
         map.set(key, {
           phone: key,
           name: contact?.name || msg.senderName || msg.groupName || key,
@@ -1176,44 +1134,41 @@ export default function ConversationsPage() {
           isMuted: mutedPhones.has(key),
         });
       }
-
       const conv = map.get(key)!;
-      conv.messages.push(msg);
-
+      if (selectedPhone === key) conv.messages.push(msg);
       const msgTime = msg.createdAt ? new Date(msg.createdAt).getTime() : 0;
       const convTime = conv.lastMessageTime ? new Date(conv.lastMessageTime).getTime() : 0;
-      if (msgTime > convTime) {
+      if (msgTime >= convTime) {
         conv.lastMessage = msg.content || "";
         conv.lastMessageTime = msg.createdAt;
         conv.status = msg.status;
       }
-
-      if (msg.direction === "inbound" && !readConversations.has(key)) {
-        conv.unreadCount++;
-      }
-      if (msg.status === "failed" || msg.status === "error") {
-        conv.hasFailedMessages = true;
-      }
+      if (msg.status === "failed" || msg.status === "error") conv.hasFailedMessages = true;
     }
-
+    if (selectedPhone && map.has(selectedPhone)) {
+      const conv = map.get(selectedPhone)!;
+      conv.messages = openThreadMessages as Message[];
+    }
     Array.from(map.values()).forEach(conv => {
-      conv.messages.sort((a: Message, b: Message) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      conv.messages.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
     });
-
-    // Sort: pinned first, then by lastMessageTime
     return Array.from(map.values()).sort((a, b) => {
       if (a.isPinned && !b.isPinned) return -1;
       if (!a.isPinned && b.isPinned) return 1;
       return new Date(b.lastMessageTime).getTime() - new Date(a.lastMessageTime).getTime();
     });
-  }, [rawMessages, realtimeMessages, contacts, readConversations, starredPhones, pinnedPhones, mutedPhones]);
+  }, [waReady, chatsQuery.data, openThreadMessages, selectedPhone, dbFallbackQuery.data, dbListQuery.data, realtimeMessages, contacts, cachedContacts, starredPhones, pinnedPhones, mutedPhones, archivedPhones]);
 
   // Filtered Conversations
   const filteredConversations = useMemo(() => {
-    let result = conversations.filter(c => !archivedPhones.has(c.phone));
-
-    if (sectionTab === "people") result = result.filter(c => !c.isGroup);
-    else if (sectionTab === "groups") result = result.filter(c => c.isGroup);
+    let result = conversations;
+    if (sectionTab === "archived") {
+      result = result.filter((c) => archivedPhones.has(c.phone));
+    } else {
+      result = result.filter((c) => !archivedPhones.has(c.phone));
+      if (sectionTab === "people") result = result.filter((c) => !c.isGroup);
+      else if (sectionTab === "groups") result = result.filter((c) => c.isGroup);
+    }
 
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -1270,15 +1225,29 @@ export default function ConversationsPage() {
     );
   }
 
-  // Auto scroll to bottom on new messages
+  // Auto scroll to bottom on new messages (not when loading older history)
   const selectedMsgCount = selectedConversation?.messages.length ?? 0;
+  const skipAutoScrollRef = useRef(false);
   useEffect(() => {
+    if (skipAutoScrollRef.current) {
+      skipAutoScrollRef.current = false;
+      return;
+    }
     if (selectedConversation && chatEndRef.current) {
       chatEndRef.current.scrollIntoView({ behavior: "smooth" });
     }
   }, [selectedMsgCount]);
 
-  // Mark as read when selecting conversation
+  // Scroll in-chat search hit into view
+  useEffect(() => {
+    if (!showChatSearch || !chatSearchResults.length) return;
+    const hit = chatSearchResults[chatSearchIndex];
+    if (!hit?.msg?.id) return;
+    const el = document.getElementById(`msg-${hit.msg.id}`);
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [chatSearchIndex, chatSearchResults, showChatSearch]);
+
+  // Mark as read when selecting conversation (WhatsApp sendSeen)
   useEffect(() => {
     if (selectedPhone) {
       logger.log(LOG_LEVELS.INFO, "Conversation opened", { phone: maskPhoneForDisplay(selectedPhone) });
@@ -1288,7 +1257,11 @@ export default function ConversationsPage() {
         localStorage.setItem("read-conversations", JSON.stringify(Array.from(next)));
         return next;
       });
-      // Reset multi-select on conversation change
+      if (waReady) {
+        markWhatsAppChatSeen(selectedPhone)
+          .then(() => queryClient.invalidateQueries({ queryKey: ["whatsapp-chats"] }))
+          .catch(() => {});
+      }
       setSelectedMessages(new Set());
       setMultiSelectMode(false);
       setShowChatSearch(false);
@@ -1299,7 +1272,7 @@ export default function ConversationsPage() {
       setShowReactionPicker(null);
       setShowConvActions(false);
     }
-  }, [selectedPhone]);
+  }, [selectedPhone, waReady, queryClient]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -1333,24 +1306,26 @@ export default function ConversationsPage() {
 
   // Feature 6: Pin / Unpin
   const togglePin = useCallback((phone: string) => {
+    const willPin = !pinnedPhones.has(phone);
     setPinnedPhones(prev => {
       const next = new Set(prev);
       if (next.has(phone)) next.delete(phone); else next.add(phone);
       localStorage.setItem("pinned-conversations", JSON.stringify(Array.from(next)));
       return next;
     });
-    toast({ title: pinnedPhones.has(phone) ? "تم إلغاء التثبيت" : "تم تثبيت المحادثة ✓" });
+    toast({ title: willPin ? "تم تثبيت المحادثة ✓" : "تم إلغاء التثبيت" });
   }, [pinnedPhones, toast]);
 
   // Feature 13: Mute / Unmute
   const toggleMute = useCallback((phone: string) => {
+    const willMute = !mutedPhones.has(phone);
     setMutedPhones(prev => {
       const next = new Set(prev);
       if (next.has(phone)) next.delete(phone); else next.add(phone);
       localStorage.setItem("muted-conversations", JSON.stringify(Array.from(next)));
       return next;
     });
-    toast({ title: mutedPhones.has(phone) ? "تم إلغاء الكتم" : "تم كتم المحادثة 🔇" });
+    toast({ title: willMute ? "تم كتم المحادثة 🔇" : "تم إلغاء الكتم" });
   }, [mutedPhones, toast]);
 
   // Archive / Unarchive
@@ -1433,12 +1408,30 @@ export default function ConversationsPage() {
     }
   }, [forwardMessage, selectedMessages, selectedConversation, conversations, selectedPhone, toast]);
 
-  // Feature 14: Delete selected messages (client-side only)
-  const deleteSelectedMessages = useCallback(() => {
-    toast({ title: `تم حذف ${selectedMessages.size} رسالة من العرض` });
-    setSelectedMessages(new Set());
-    setMultiSelectMode(false);
-  }, [selectedMessages.size, toast]);
+  // Feature 14: Delete selected messages from server
+  const deleteSelectedMessages = useCallback(async () => {
+    const ids = Array.from(selectedMessages);
+    if (ids.length === 0) return;
+    try {
+      for (const id of ids) {
+        await apiRequest("DELETE", `/api/messages/${id}`);
+      }
+      setThreadMessages((prev) => prev.filter((m: any) => !selectedMessages.has(m.id)));
+      try {
+        const cached = localStorage.getItem("chat-messages-cache");
+        if (cached) {
+          const arr = JSON.parse(cached).filter((m: any) => !selectedMessages.has(m.id));
+          localStorage.setItem("chat-messages-cache", JSON.stringify(arr));
+        }
+      } catch {}
+      queryClient.invalidateQueries({ queryKey: ["messages"] });
+      toast({ title: `تم حذف ${ids.length} رسالة ✓` });
+      setSelectedMessages(new Set());
+      setMultiSelectMode(false);
+    } catch (err: any) {
+      toast({ title: "فشل الحذف", description: err?.message, variant: "destructive" });
+    }
+  }, [selectedMessages, toast, queryClient]);
 
   // Feature: Edit message
   const startEditMessage = useCallback((msg: Message) => {
@@ -1450,9 +1443,14 @@ export default function ConversationsPage() {
   const saveEditMessage = useCallback(async () => {
     if (!editingMessage || !editText.trim()) return;
     try {
-      await apiRequest("PATCH", `/api/messages/${editingMessage.id}`, { content: editText.trim() });
+      const nextContent = editText.trim();
+      await apiRequest("PATCH", `/api/messages/${editingMessage.id}`, { content: nextContent });
+      setThreadMessages((prev) =>
+        prev.map((m: any) => (m.id === editingMessage.id ? { ...m, content: nextContent } : m)),
+      );
       toast({ title: "تم تعديل الرسالة ✓" });
       queryClient.invalidateQueries({ queryKey: ["messages"] });
+      queryClient.invalidateQueries({ queryKey: ["whatsapp-chat-messages"] });
       setEditingMessage(null);
       setEditText("");
     } catch (err: any) {
@@ -1469,8 +1467,10 @@ export default function ConversationsPage() {
   const deleteMessage = useCallback(async (msgId: number) => {
     try {
       await apiRequest("DELETE", `/api/messages/${msgId}`);
+      setThreadMessages((prev) => prev.filter((m: any) => m.id !== msgId));
       toast({ title: "تم حذف الرسالة ✓" });
       queryClient.invalidateQueries({ queryKey: ["messages"] });
+      queryClient.invalidateQueries({ queryKey: ["whatsapp-chat-messages"] });
     } catch (err: any) {
       toast({ title: "فشل الحذف", description: err?.message, variant: "destructive" });
     }
@@ -1577,6 +1577,8 @@ export default function ConversationsPage() {
       toast({ title: "تم الإرسال ✓" });
       setRetryCount(0);
       queryClient.invalidateQueries({ queryKey: ["messages"] });
+      queryClient.invalidateQueries({ queryKey: ["whatsapp-chats"] });
+      queryClient.invalidateQueries({ queryKey: ["whatsapp-chat-messages"] });
     } catch (err: any) {
       const errMsg = err?.message || "فشل إرسال الرسالة";
       logger.log(LOG_LEVELS.ERROR, "Send failed", { error: errMsg, to: maskPhoneForDisplay(selectedPhone) });
@@ -1633,33 +1635,66 @@ export default function ConversationsPage() {
     toast({ title: `تم إرفاق: ${file.name}` });
   }, [toast]);
 
-  // Load More Messages
-  const loadMoreMessages = useCallback(() => {
-    setMessageLimit(prev => {
-      const next = prev + 100;
-      logger.log(LOG_LEVELS.INFO, "Loading more messages", { newLimit: next });
-      // When loading more, merge new messages with cache
-      if (messagesQuery.data) {
-        let merged = [...messagesQuery.data];
-        try {
-          const cached = localStorage.getItem("chat-messages-cache");
-          if (cached) {
-            const cachedArr = JSON.parse(cached);
-            for (const msg of cachedArr) {
-              if (!merged.find((m: any) => m.id === msg.id)) merged.push(msg);
-            }
-          }
-        } catch {}
-        setRawMessages(merged);
-        try {
-          localStorage.setItem("chat-messages-cache", JSON.stringify(merged));
-        } catch {}
+  // Load older messages for the open WhatsApp chat
+  const loadMoreMessages = useCallback(async () => {
+    if (!selectedPhone || loadingOlder) return;
+    if (waReady) {
+      const oldest = threadMessages[0];
+      const beforeId = oldest?.messageId;
+      if (!beforeId) {
+        toast({ title: "لا توجد رسائل أقدم" });
+        return;
       }
-      return next;
-    });
-  }, [messagesQuery.data]);
+      setLoadingOlder(true);
+      skipAutoScrollRef.current = true;
+      try {
+        const result = await fetchOlderWhatsAppMessages(selectedPhone, beforeId, 50);
+        setThreadMessages((prev) => {
+          const merged = [...result.messages, ...prev];
+          const seen = new Set<string>();
+          return merged.filter((m) => {
+            const k = String(m.messageId || m.id);
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+          });
+        });
+        setChatHasMore(!!result.hasMore);
+      } catch (e: any) {
+        toast({ title: "فشل تحميل الرسائل", description: e?.message, variant: "destructive" });
+      } finally {
+        setLoadingOlder(false);
+      }
+      return;
+    }
+    setMessageLimit((prev) => prev + 100);
+  }, [selectedPhone, loadingOlder, waReady, threadMessages, toast]);
 
-  // Handle Retry
+  // Resend a failed outbound message (content of that bubble — not the compose box)
+  const retryFailedMessage = useCallback(async (msg: Message) => {
+    if (!selectedPhone || isSending) return;
+    const text = (msg.content || "").trim();
+    if (!text) {
+      toast({ title: "لا يوجد محتوى لإعادة الإرسال", variant: "destructive" });
+      return;
+    }
+    setIsSending(true);
+    try {
+      const to = selectedPhone.includes("@") ? selectedPhone : `${selectedPhone}@c.us`;
+      await apiRequest("POST", "/api/whatsapp/send", { to, message: text });
+      setThreadMessages((prev) =>
+        prev.map((m: any) => (m.id === msg.id ? { ...m, status: "sent" } : m)),
+      );
+      toast({ title: "تم إعادة الإرسال ✓" });
+      queryClient.invalidateQueries({ queryKey: ["whatsapp-chat-messages"] });
+    } catch (err: any) {
+      toast({ title: "فشل إعادة الإرسال", description: err?.message, variant: "destructive" });
+    } finally {
+      setIsSending(false);
+    }
+  }, [selectedPhone, isSending, toast, queryClient]);
+
+  // Handle Retry (fetch errors banner)
   const handleRetry = useCallback(() => {
     logger.log(LOG_LEVELS.INFO, "Retrying fetch", { attempt: retryCount + 1 });
     setErrorBanner(null);
@@ -1705,10 +1740,12 @@ export default function ConversationsPage() {
   const formatConvTime = (dateStr: string) => {
     try {
       const date = new Date(dateStr);
-      if (isNaN(date.getTime())) return "";
+      if (isNaN(date.getTime()) || date.getTime() <= 0) return "";
       if (isToday(date)) return format(date, "h:mm a", { locale: ar });
       if (isYesterday(date)) return "أمس";
-      return format(date, "d/M", { locale: ar });
+      const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      if (date.getTime() > weekAgo) return format(date, "EEEE", { locale: ar });
+      return format(date, "d/M/yyyy", { locale: ar });
     } catch { return ""; }
   };
 
@@ -1726,7 +1763,7 @@ export default function ConversationsPage() {
   // ═══════════════════════════════════════════
   return (
     <Layout>
-      <div className="flex flex-col h-[calc(100vh-64px)]">
+      <div className="flex flex-col h-[calc(100vh-64px)] wa-inbox" dir="rtl">
         {/* Network Status Banner */}
         <AnimatePresence>
           {(!isOnline || !waReady || (!wsConnected && !wsGracePeriod)) && <NetworkStatus isOnline={isOnline} wsConnected={wsConnected} waReady={waReady} />}
@@ -1746,16 +1783,15 @@ export default function ConversationsPage() {
           )}
         </AnimatePresence>
 
-        <div className="flex flex-1 overflow-hidden">
+        <div className="flex flex-1 overflow-hidden bg-[#0b141a]">
           {/* ════════════════════════════════════ */}
           {/* LEFT PANEL: Conversation List       */}
           {/* ════════════════════════════════════ */}
-          <div className={`flex flex-col border-l border-white/5 bg-card/20 ${selectedPhone ? "hidden md:flex" : "flex"} w-full md:w-[380px] lg:w-[420px] flex-shrink-0`}>
+          <div className={`flex flex-col border-l border-[#222d34] bg-[#111b21] ${selectedPhone ? "hidden md:flex" : "flex"} w-full md:w-[380px] lg:w-[420px] flex-shrink-0`}>
             {/* Header */}
-            <div className="p-4 border-b border-white/5">
+            <div className="px-4 py-3 border-b border-[#222d34] bg-[#202c33]">
               <div className="flex items-center justify-between mb-3">
-                <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
-                  <MessageCircle className="w-5 h-5 text-primary" />
+                <h2 className="text-[17px] font-semibold text-[#e9edef] flex items-center gap-2">
                   المحادثات
                   {totalUnread > 0 && <UnreadBadge count={totalUnread} />}
                 </h2>
@@ -1779,22 +1815,23 @@ export default function ConversationsPage() {
               </div>
 
               {/* Section Tabs */}
-              <div className="flex bg-white/5 rounded-xl p-1 gap-1 mb-3">
+              <div className="flex bg-[#0b141a] rounded-lg p-0.5 gap-0.5 mb-2">
                 {([
-                  { key: "all" as SectionTab, label: "الكل", icon: MessageCircle, count: conversations.length },
-                  { key: "people" as SectionTab, label: "الأشخاص", icon: User, count: conversations.filter(c => !c.isGroup).length },
-                  { key: "groups" as SectionTab, label: "المجموعات", icon: Users, count: conversations.filter(c => c.isGroup).length },
+                  { key: "all" as SectionTab, label: "الكل", icon: MessageCircle, count: conversations.filter(c => !archivedPhones.has(c.phone)).length },
+                  { key: "people" as SectionTab, label: "الأشخاص", icon: User, count: conversations.filter(c => !c.isGroup && !archivedPhones.has(c.phone)).length },
+                  { key: "groups" as SectionTab, label: "المجموعات", icon: Users, count: conversations.filter(c => c.isGroup && !archivedPhones.has(c.phone)).length },
+                  { key: "archived" as SectionTab, label: "الأرشيف", icon: Archive, count: conversations.filter(c => archivedPhones.has(c.phone)).length },
                 ]).map(tab => (
                   <button key={tab.key} onClick={() => setSectionTab(tab.key)}
-                    className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                    className={`flex-1 flex items-center justify-center gap-1 py-1.5 rounded-md text-xs font-medium transition-colors ${
                       sectionTab === tab.key
-                        ? "bg-primary text-primary-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground hover:bg-white/5"
+                        ? "bg-[#00a884] text-[#111b21]"
+                        : "text-[#8696a0] hover:text-[#e9edef]"
                     }`}>
                     <tab.icon className="w-3.5 h-3.5" />
                     {tab.label}
                     <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${
-                      sectionTab === tab.key ? "bg-primary-foreground/20 text-primary-foreground" : "bg-white/10 text-muted-foreground"
+                      sectionTab === tab.key ? "bg-black/10" : "bg-[#222d34] text-[#8696a0]"
                     }`}>{tab.count}</span>
                   </button>
                 ))}
@@ -1802,12 +1839,12 @@ export default function ConversationsPage() {
 
               {/* Search */}
               <div className="relative">
-                <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                <input type="text" placeholder="بحث في المحادثات..." value={searchQuery}
+                <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#8696a0]" />
+                <input type="text" placeholder="بحث أو البدء بمحادثة جديدة" value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pr-10 pl-4 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-primary/40 transition-colors" />
+                  className="w-full pr-10 pl-4 py-2 rounded-lg bg-[#202c33] text-sm text-[#e9edef] placeholder:text-[#8696a0] focus:outline-none focus:ring-1 focus:ring-[#00a884]/40" />
                 {searchQuery && (
-                  <button onClick={() => setSearchQuery("")} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                  <button onClick={() => setSearchQuery("")} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8696a0] hover:text-[#e9edef]">
                     <X className="w-4 h-4" />
                   </button>
                 )}
@@ -1854,6 +1891,31 @@ export default function ConversationsPage() {
                           </button>
                         )}
                       </div>
+                      <div className="pt-2 border-t border-white/5">
+                        <p className="text-[10px] text-[#8696a0] mb-1.5">تنزيل الجودة الكاملة تلقائياً (بدون ضغط)</p>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {([
+                            { key: "images" as const, label: "صور" },
+                            { key: "videos" as const, label: "فيديو" },
+                            { key: "audio" as const, label: "صوت" },
+                            { key: "documents" as const, label: "مستندات" },
+                          ]).map((item) => (
+                            <label key={item.key} className="flex items-center gap-2 text-[11px] text-[#e9edef] bg-[#0b141a] rounded-lg px-2 py-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={mediaAutoDl[item.key]}
+                                onChange={(e) => {
+                                  const next = { ...mediaAutoDl, [item.key]: e.target.checked };
+                                  setMediaAutoDl(next);
+                                  setMediaSettings(next);
+                                }}
+                                className="accent-[#00a884]"
+                              />
+                              {item.label}
+                            </label>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   </motion.div>
                 )}
@@ -1861,83 +1923,38 @@ export default function ConversationsPage() {
             </div>
 
             {/* Conversation List */}
-            <div className="flex-1 overflow-y-auto">
-              {isLoading ? (
-                <div className="flex items-center justify-center h-40">
-                  <Loader2 className="w-6 h-6 text-primary animate-spin" />
-                </div>
-              ) : filteredConversations.length === 0 ? (
+            {isLoading ? (
+              <div className="flex-1 flex items-center justify-center h-40">
+                <Loader2 className="w-6 h-6 text-primary animate-spin" />
+              </div>
+            ) : filteredConversations.length === 0 ? (
+              <div className="flex-1 overflow-y-auto">
                 <EmptyState icon={MessageCircle}
                   title={searchQuery || filterType !== "all" ? "لا توجد نتائج" : "لا توجد محادثات"}
                   description={searchQuery || filterType !== "all" ? "جرب تغيير عوامل التصفية" : "ستظهر المحادثات الجديدة هنا"} />
-              ) : (
-                <div>
-                  {filteredConversations.map((conv) => (
-                    <motion.button key={conv.phone} onClick={() => setSelectedPhone(conv.phone)}
-                      className={`w-full text-right p-4 border-b border-white/5 hover:bg-white/5 transition-all relative ${
-                        selectedPhone === conv.phone ? "bg-primary/10 border-r-2 border-r-primary" : ""
-                      }`}
-                      whileHover={{ x: -2 }}>
-                      <div className="flex items-start gap-3">
-                        <div className={`w-11 h-11 rounded-full flex items-center justify-center flex-shrink-0 relative ${
-                          conv.isGroup ? "bg-blue-500/20 text-blue-400" : "bg-primary/20 text-primary"
-                        }`}>
-                          {conv.isGroup ? <Users className="w-5 h-5" /> : <User className="w-5 h-5" />}
-                          {/* Muted indicator */}
-                          {conv.isMuted && (
-                            <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-card flex items-center justify-center">
-                              <VolumeX className="w-2.5 h-2.5 text-muted-foreground/50" />
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              {/* Feature 6: Pin icon */}
-                              {conv.isPinned && <Pin className="w-3 h-3 text-blue-400 flex-shrink-0 rotate-45" />}
-                              {conv.isStarred && <Star className="w-3 h-3 text-yellow-400 flex-shrink-0 fill-yellow-400" />}
-                              <span className="font-medium text-sm text-foreground truncate">{conv.name}</span>
-                            </div>
-                            <span className="text-[10px] text-muted-foreground/60 flex-shrink-0">{formatConvTime(conv.lastMessageTime)}</span>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 mt-1">
-                            <p className="text-xs text-muted-foreground truncate flex-1">
-                              {/* Feature 1: Show typing if active */}
-                              {typingPhones.has(conv.phone) ? (
-                                <span className="text-primary italic">يكتب...</span>
-                              ) : (
-                                conv.lastMessage ? sanitizeContent(conv.lastMessage).substring(0, 60) : "..."
-                              )}
-                            </p>
-                            <div className="flex items-center gap-1.5 flex-shrink-0">
-                              {conv.hasFailedMessages && <AlertTriangle className="w-3 h-3 text-red-400" />}
-                              <UnreadBadge count={conv.unreadCount} />
-                            </div>
-                          </div>
-                          <p className="text-[10px] text-muted-foreground/40 mt-0.5 font-mono">
-                            {showPhoneNumbers ? conv.phone : maskPhoneForDisplay(conv.phone)}
-                          </p>
-                        </div>
-                      </div>
-                    </motion.button>
-                  ))}
+              </div>
+            ) : (
+              <VirtualConversationList
+                conversations={filteredConversations}
+                selectedPhone={selectedPhone}
+                typingPhones={typingPhones}
+                showPhoneNumbers={showPhoneNumbers}
+                onSelect={setSelectedPhone}
+                formatConvTime={formatConvTime}
+                formatChatPreview={formatChatPreview}
+              />
+            )}
 
-                  {/* Load More */}
-                  {rawMessages.length >= messageLimit && (
-                    <button onClick={loadMoreMessages}
-                      className="w-full py-3 text-xs text-primary hover:bg-primary/5 transition-colors flex items-center justify-center gap-2">
-                      <ChevronDown className="w-4 h-4" /> تحميل المزيد من المحادثات
-                    </button>
-                  )}
-                </div>
-              )}
+            {!waReady && (
+            <div className="px-3 py-2 bg-amber-500/10 border-t border-amber-500/20 text-[11px] text-amber-200/90 text-center">
+              واتساب غير متصل — عرض محفوظات قاعدة البيانات فقط (قراءة)
             </div>
-
+          )}
             {/* Stats bar */}
-            <div className="p-3 border-t border-white/5 bg-white/[0.02] flex items-center justify-between text-[10px] text-muted-foreground/50">
+            <div className="px-3 py-2 border-t border-[#222d34] bg-[#111b21] flex items-center justify-between text-[11px] text-[#567075]">
               <span>{filteredConversations.length} محادثة {sectionTab === "people" ? "(أشخاص)" : sectionTab === "groups" ? "(مجموعات)" : ""}</span>
               <span className="flex items-center gap-1">
-                <div className={`w-1.5 h-1.5 rounded-full ${wsConnected ? "bg-green-400" : "bg-red-400"}`} />
+                <div className={`w-1.5 h-1.5 rounded-full ${wsConnected ? "bg-[#25d366]" : "bg-red-400"}`} />
                 {wsConnected ? "متصل" : "غير متصل"}
               </span>
             </div>
@@ -1946,7 +1963,7 @@ export default function ConversationsPage() {
           {/* ════════════════════════════════════ */}
           {/* RIGHT PANEL: Chat Messages           */}
           {/* ════════════════════════════════════ */}
-          <div className={`flex-1 flex flex-col ${!selectedPhone ? "hidden md:flex" : "flex"} relative`}
+          <div className={`flex-1 flex flex-col bg-[#0b141a] ${!selectedPhone ? "hidden md:flex" : "flex"} relative`}
             onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
 
             {/* Feature 8: Drop zone overlay */}
@@ -1968,23 +1985,21 @@ export default function ConversationsPage() {
             ) : (
               <>
                 {/* Chat Header */}
-                <div className="px-4 py-3 border-b border-white/5 bg-card/30 backdrop-blur-sm flex items-center gap-3">
-                  <button onClick={() => setSelectedPhone(null)} className="md:hidden p-2 rounded-lg bg-white/5 hover:bg-white/10 text-muted-foreground">
+                <div className="px-4 py-2.5 border-b border-[#222d34] bg-[#202c33] flex items-center gap-3">
+                  <button onClick={() => setSelectedPhone(null)} className="md:hidden p-2 rounded-lg hover:bg-white/5 text-[#aebac1]">
                     <ChevronRight className="w-5 h-5" />
                   </button>
                   <div className={`w-10 h-10 rounded-full flex items-center justify-center cursor-pointer ${
-                    selectedConversation.isGroup ? "bg-blue-500/20 text-blue-400" : "bg-primary/20 text-primary"
+                    selectedConversation.isGroup ? "bg-[#00a884]/25 text-[#00a884]" : "bg-[#6b7c85]/30 text-[#e9edef]"
                   }`} onClick={() => setShowContactInfo(!showContactInfo)}>
                     {selectedConversation.isGroup ? <Users className="w-5 h-5" /> : <User className="w-5 h-5" />}
                   </div>
                   <div className="flex-1 min-w-0 cursor-pointer" onClick={() => setShowContactInfo(!showContactInfo)}>
-                    <h3 className="font-semibold text-foreground text-sm truncate">{selectedConversation.name}</h3>
-                    <p className="text-[11px] text-muted-foreground/60 font-mono">
-                      {showPhoneNumbers ? selectedConversation.phone : maskPhoneForDisplay(selectedConversation.phone)}
-                      {selectedConversation.isGroup && " • مجموعة"}
-                      {/* Feature 1: typing indicator in header */}
+                    <h3 className="font-medium text-[#e9edef] text-[15px] truncate">{selectedConversation.name}</h3>
+                    <p className="text-[12px] text-[#8696a0] truncate">
+                      {selectedConversation.isGroup ? "مجموعة" : (showPhoneNumbers ? selectedConversation.phone : "اضغط لعرض معلومات الاتصال")}
                       {typingPhones.has(selectedConversation.phone) && (
-                        <span className="text-primary mr-2">• يكتب...</span>
+                        <span className="text-[#00a884] mr-2"> • يكتب...</span>
                       )}
                     </p>
                   </div>
@@ -2085,8 +2100,14 @@ export default function ConversationsPage() {
                             onClick={(e) => e.stopPropagation()}>
                             <ContextMenuItem icon={<RefreshCw className="w-3.5 h-3.5" />} label="تحديث المحادثة"
                               onClick={() => { queryClient.invalidateQueries({ queryKey: ["messages"] }); setShowConvActions(false); toast({ title: "تم التحديث ✓" }); }} />
-                            <ContextMenuItem icon={<Archive className="w-3.5 h-3.5" />} label="أرشفة المحادثة"
-                              onClick={() => { archiveConversation(selectedConversation.phone); setShowConvActions(false); }} />
+                            <ContextMenuItem icon={<Archive className="w-3.5 h-3.5" />}
+                              label={archivedPhones.has(selectedConversation.phone) ? "إلغاء الأرشفة" : "أرشفة المحادثة"}
+                              onClick={() => {
+                                const phone = selectedConversation.phone;
+                                if (archivedPhones.has(phone)) unarchiveConversation(phone);
+                                else archiveConversation(phone);
+                                setShowConvActions(false);
+                              }} />
                             <ContextMenuItem icon={selectedConversation.isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
                               label={selectedConversation.isPinned ? "إلغاء التثبيت" : "تثبيت"}
                               onClick={() => { togglePin(selectedConversation.phone); setShowConvActions(false); }} />
@@ -2133,13 +2154,23 @@ export default function ConversationsPage() {
                 <div className="flex flex-1 overflow-hidden">
                   {/* Messages Area */}
                   <div className="flex-1 flex flex-col relative">
-                    <div ref={chatContainerRef} onScroll={handleChatScroll} className="flex-1 overflow-y-auto p-4 space-y-1 relative">
+                    <div
+                      ref={chatContainerRef}
+                      onScroll={handleChatScroll}
+                      className="flex-1 overflow-y-auto px-4 py-3 space-y-1 relative"
+                      style={{
+                        backgroundColor: "#0b141a",
+                        backgroundImage:
+                          "url(\"data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23ffffff' fill-opacity='0.02'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E\")",
+                      }}
+                    >
                       {/* Load older messages */}
-                      {selectedConversation.messages.length >= 50 && (
+                      {chatHasMore && (
                         <div className="text-center pb-4">
-                          <button onClick={loadMoreMessages}
-                            className="px-4 py-2 text-xs text-primary bg-primary/5 hover:bg-primary/10 rounded-full transition-colors inline-flex items-center gap-1.5">
-                            <RefreshCw className="w-3 h-3" /> تحميل رسائل أقدم
+                          <button onClick={loadMoreMessages} disabled={loadingOlder}
+                            className="px-4 py-2 text-xs text-primary bg-primary/5 hover:bg-primary/10 rounded-full transition-colors inline-flex items-center gap-1.5 disabled:opacity-50">
+                            {loadingOlder ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                            تحميل رسائل أقدم
                           </button>
                         </div>
                       )}
@@ -2162,8 +2193,8 @@ export default function ConversationsPage() {
                             return (
                               <div key={msg.id || idx} id={`msg-${msg.id}`}>
                                 {showDateSep && (
-                                  <div className="flex items-center justify-center my-4">
-                                    <div className="px-3 py-1 rounded-full bg-white/5 border border-white/10 text-[10px] text-muted-foreground/60">
+                                  <div className="flex items-center justify-center my-3">
+                                    <div className="px-3 py-1 rounded-lg bg-[#182229] text-[12px] text-[#8696a0] shadow-sm">
                                       {(() => {
                                         try {
                                           const d = new Date(msg.createdAt);
@@ -2176,29 +2207,27 @@ export default function ConversationsPage() {
                                   </div>
                                 )}
 
-                                <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }}
-                                  className={`flex ${isOutbound ? "justify-start" : "justify-end"} mb-2 group/msg ${
-                                    isSelected ? "bg-primary/5 rounded-xl -mx-2 px-2 py-0.5" : ""
-                                  } ${isCurrentSearchResult ? "ring-2 ring-primary/40 rounded-xl" : ""}`}
+                                <div
+                                  className={`flex ${isOutbound ? "justify-start" : "justify-end"} mb-1 group/msg ${
+                                    isSelected ? "bg-[#00a884]/10 rounded-lg -mx-1 px-1" : ""
+                                  } ${isCurrentSearchResult ? "ring-1 ring-[#00a884]/50 rounded-lg" : ""}`}
                                   onContextMenu={(e) => handleContextMenu(e, msg)}
                                   onClick={() => multiSelectMode && toggleMessageSelect(msg.id)}>
-                                  {/* Feature 15: Selection checkbox */}
                                   {multiSelectMode && (
                                     <div className="flex items-center mr-2 flex-shrink-0">
                                       {isSelected
-                                        ? <CheckSquare className="w-4 h-4 text-primary" />
-                                        : <Square className="w-4 h-4 text-muted-foreground/40" />}
+                                        ? <CheckSquare className="w-4 h-4 text-[#00a884]" />
+                                        : <Square className="w-4 h-4 text-[#8696a0]" />}
                                     </div>
                                   )}
                                   <div className="max-w-[75%] relative">
-                                    {/* Message bubble */}
-                                    <div className={`rounded-2xl px-4 py-2.5 relative ${
+                                    <div className={`rounded-lg px-2.5 py-1.5 relative shadow-sm ${
                                       isOutbound
-                                        ? `bg-primary/15 border border-primary/20 ${isFailed ? "border-red-500/40 bg-red-500/10" : ""}`
-                                        : "bg-white/[0.07] border border-white/10"
-                                    } ${isSearchMatch ? "ring-1 ring-yellow-400/30" : ""}`}>
+                                        ? `bg-[#005c4b] text-[#e9edef] ${isFailed ? "ring-1 ring-red-500/50" : ""}`
+                                        : "bg-[#202c33] text-[#e9edef]"
+                                    } ${isSearchMatch ? "ring-1 ring-yellow-400/40" : ""}`}>
                                       {selectedConversation.isGroup && !isOutbound && msg.senderName && (
-                                        <p className="text-[10px] text-primary font-semibold mb-1">{msg.senderName}</p>
+                                        <p className="text-[12px] text-[#53bdeb] font-medium mb-0.5">{msg.senderName}</p>
                                       )}
 
                                       {/* INLINE EDIT MODE */}
@@ -2237,7 +2266,7 @@ export default function ConversationsPage() {
                                                 <p className="text-xs text-foreground/50 line-clamp-2">{sanitizeContent(quotedText)}</p>
                                               </div>
                                               {/* Media preview */}
-                                              <MediaPreview metadata={msg.metadata} messageType={msg.messageType} onImageClick={(url) => setLightboxUrl(url)} />
+                                              <MediaPreview metadata={msg.metadata} messageType={msg.messageType} messageId={msg.messageId} content={msg.content} onImageClick={(url) => setLightboxUrl(url)} />
                                               {actualMsg.trim() && (
                                                 <p className="text-sm text-foreground/90 leading-relaxed whitespace-pre-wrap break-words">
                                                   {chatSearchQuery ? (() => {
@@ -2261,21 +2290,21 @@ export default function ConversationsPage() {
                                         return (
                                           <>
                                             {/* Media preview */}
-                                            <MediaPreview metadata={msg.metadata} messageType={msg.messageType} onImageClick={(url) => setLightboxUrl(url)} />
-                                            <p className="text-sm text-foreground/90 leading-relaxed whitespace-pre-wrap break-words">
+                                            <MediaPreview metadata={msg.metadata} messageType={msg.messageType} messageId={msg.messageId} content={msg.content} onImageClick={(url) => setLightboxUrl(url)} />
+                                            <p className="text-[14.2px] text-[#e9edef] leading-[1.4] whitespace-pre-wrap break-words">
                                               {chatSearchQuery && msg.content ? (() => {
-                                                const displayContent = sanitizeContent(msg.content);
+                                                const displayContent = cleanMessageContent(msg.content);
                                                 const q = chatSearchQuery.toLowerCase();
                                                 const idx2 = displayContent.toLowerCase().indexOf(q);
                                                 if (idx2 === -1) return displayContent;
                                                 return (
                                                   <>
                                                     {displayContent.slice(0, idx2)}
-                                                    <mark className="bg-yellow-400/30 text-foreground rounded px-0.5">{displayContent.slice(idx2, idx2 + chatSearchQuery.length)}</mark>
+                                                    <mark className="bg-yellow-400/30 text-[#e9edef] rounded px-0.5">{displayContent.slice(idx2, idx2 + chatSearchQuery.length)}</mark>
                                                     {displayContent.slice(idx2 + chatSearchQuery.length)}
                                                   </>
                                                 );
-                                              })() : sanitizeContent(msg.content || "")}
+                                              })() : cleanMessageContent(msg.content || "")}
                                             </p>
                                           </>
                                         );
@@ -2287,15 +2316,15 @@ export default function ConversationsPage() {
                                           <p className="text-xs text-foreground/70 whitespace-pre-wrap">{sanitizeContent(msg.aiResponse)}</p>
                                         </div>
                                       )}
-                                      <div className={`flex items-center gap-1.5 mt-1.5 ${isOutbound ? "justify-start" : "justify-end"}`}>
-                                        <span className="text-[9px] text-muted-foreground/40">{formatMessageTime(msg.createdAt)}</span>
+                                      <div className={`flex items-center gap-1 mt-0.5 ${isOutbound ? "justify-start" : "justify-end"}`}>
+                                        <span className="text-[11px] text-[#ffffff99]">{formatMessageTime(msg.createdAt)}</span>
                                         {isOutbound && <MessageStatusIcon status={msg.status} />}
                                       </div>
                                       {isFailed && (
                                         <div className="flex items-center gap-1 mt-1.5 text-[10px] text-red-400">
                                           <AlertTriangle className="w-3 h-3" />
                                           فشل الإرسال
-                                          <button onClick={(e) => { e.stopPropagation(); logger.log(LOG_LEVELS.INFO, "Retry message", { messageId: msg.id }); sendMessage(); }}
+                                          <button onClick={(e) => { e.stopPropagation(); logger.log(LOG_LEVELS.INFO, "Retry message", { messageId: msg.id }); retryFailedMessage(msg); }}
                                             className="underline hover:no-underline mr-1">
                                             إعادة المحاولة
                                           </button>
@@ -2374,7 +2403,7 @@ export default function ConversationsPage() {
                                       </div>
                                     )}
                                   </div>
-                                </motion.div>
+                                </div>
                               </div>
                             );
                           });

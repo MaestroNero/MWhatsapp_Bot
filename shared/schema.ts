@@ -90,6 +90,8 @@ export const messages = mysqlTable("messages", {
   index("idx_msg_status").on(t.status),
   index("idx_msg_created").on(t.createdAt),
   index("idx_msg_platform").on(t.senderPlatform),
+  index("idx_msg_conversation").on(t.conversationId),
+  index("idx_msg_conversation_created").on(t.conversationId, t.createdAt),
 ]);
 
 // ========================
@@ -220,6 +222,7 @@ export const violations = mysqlTable("violations", {
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [
   index("idx_violation_phone").on(t.contactPhone),
+  index("idx_violation_created").on(t.createdAt),
 ]);
 
 // ========================
@@ -351,11 +354,10 @@ export const scheduledMessages = mysqlTable("scheduled_messages", {
   recurringEnd: timestamp("recurring_end"),
   createdBy: int("created_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow(),
-});
-
-// ========================
-// AUTO-REPLY SCHEDULE
-// ========================
+}, (t) => [
+  index("idx_sched_at_status").on(t.scheduledAt, t.status),
+  index("idx_sched_status").on(t.status),
+]);
 export const autoReplySchedule = mysqlTable("auto_reply_schedule", {
   id: int("id").autoincrement().primaryKey(),
   isActive: boolean("is_active").notNull().default(false),

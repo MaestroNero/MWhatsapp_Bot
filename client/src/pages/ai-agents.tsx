@@ -369,9 +369,9 @@ export default function AIAgentsPage() {
             return;
           }
 
-          if (d.status === "ready" && (d.token || d.github_token)) {
+          if (d.status === "ready") {
             pollRef.current = null;
-            setApiKey(d.github_token || d.token);
+            // Token is stored server-side only — never returned to the client
             setCopilotState("ready");
             toast({ title: "تم الاتصال بـ GitHub Copilot بنجاح! ✓" });
             return;

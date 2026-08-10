@@ -110,6 +110,7 @@ export const api = {
     create: { method: 'POST' as const, path: '/api/templates' as const },
     update: { method: 'PATCH' as const, path: '/api/templates/:id' as const },
     delete: { method: 'DELETE' as const, path: '/api/templates/:id' as const },
+    export: { method: 'GET' as const, path: '/api/templates/export' as const },
   },
 
   // --- BLOCKED WORDS ---
@@ -140,6 +141,56 @@ export const api = {
     whatsapp: { method: 'GET' as const, path: '/api/settings/whatsapp' as const },
     botSettings: { method: 'GET' as const, path: '/api/settings/bot' as const },
     updateBotSettings: { method: 'PATCH' as const, path: '/api/settings/bot' as const },
+  },
+
+
+  // --- QUEUE ---
+  queue: {
+    stats: { method: 'GET' as const, path: '/api/queue/stats' as const },
+    jobs: { method: 'GET' as const, path: '/api/queue/jobs' as const },
+    history: { method: 'GET' as const, path: '/api/queue/history' as const },
+    scheduleMessage: { method: 'POST' as const, path: '/api/queue/schedule-message' as const },
+    scheduleBroadcast: { method: 'POST' as const, path: '/api/queue/schedule-broadcast' as const },
+  },
+
+  // --- WORKFLOWS ---
+  workflows: {
+    list: { method: 'GET' as const, path: '/api/workflows' as const },
+    get: { method: 'GET' as const, path: '/api/workflows/:id' as const },
+    create: { method: 'POST' as const, path: '/api/workflows' as const },
+    update: { method: 'PATCH' as const, path: '/api/workflows/:id' as const },
+    delete: { method: 'DELETE' as const, path: '/api/workflows/:id' as const },
+  },
+
+  // --- WHATSAPP ---
+  whatsapp: {
+    status: { method: 'GET' as const, path: '/api/whatsapp/status' as const },
+    connect: { method: 'POST' as const, path: '/api/whatsapp/connect' as const },
+    disconnect: { method: 'POST' as const, path: '/api/whatsapp/disconnect' as const },
+    send: { method: 'POST' as const, path: '/api/whatsapp/send' as const },
+  },
+
+  // --- TELEGRAM ---
+  telegram: {
+    status: { method: 'GET' as const, path: '/api/telegram/status' as const },
+    notify: { method: 'POST' as const, path: '/api/telegram/notify' as const },
+  },
+
+  // --- ANALYTICS ---
+  analytics: {
+    overview: { method: 'GET' as const, path: '/api/analytics/overview' as const },
+    timeline: { method: 'GET' as const, path: '/api/analytics/timeline' as const },
+  },
+
+  // --- PRODUCTS / ORDERS ---
+  products: {
+    list: { method: 'GET' as const, path: '/api/products' as const },
+    create: { method: 'POST' as const, path: '/api/products' as const },
+    delete: { method: 'DELETE' as const, path: '/api/products/:id' as const },
+  },
+  orders: {
+    list: { method: 'GET' as const, path: '/api/orders' as const },
+    stats: { method: 'GET' as const, path: '/api/orders/stats' as const },
   },
 
   // --- AUDIT LOG ---

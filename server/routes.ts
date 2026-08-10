@@ -3,7 +3,7 @@ import { type Server } from "http";
 import * as fs from "fs";
 import * as path from "path";
 import { storage, verifyPassword } from "./storage";
-import { authMiddleware, createSession, deleteSession, saveSessions } from "./auth";
+import { authMiddleware, createSession, deleteSession, getSession } from "./auth";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import {
@@ -108,6 +108,32 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // Cookie parser for auth tokens
   app.use(cookieParser());
 
+  // CSRF-ish: for cookie-authenticated mutating requests, require same-origin
+  app.use("/api", (req, res, next) => {
+    if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
+    // Public webhook + login are exempt (webhook uses shared secret; login has no cookie yet)
+    if (req.path.startsWith("/v1/webhooks/") || req.path === "/auth/login") return next();
+    const hasCookie = !!req.cookies?.token;
+    if (!hasCookie) return next(); // Bearer-only clients don't need Origin
+    const origin = req.headers.origin || "";
+    const referer = req.headers.referer || "";
+    const host = req.headers.host || "";
+    const allowed = (process.env.CORS_ORIGINS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const okOrigin =
+      !origin ||
+      origin.includes(host) ||
+      allowed.some((o) => origin === o) ||
+      (process.env.NODE_ENV !== "production" && /localhost|127\.0\.0\.1/.test(origin));
+    const okReferer = !referer || referer.includes(host) || allowed.some((o) => referer.startsWith(o));
+    if (!okOrigin || !okReferer) {
+      return res.status(403).json({ message: "Origin غير مسموح" });
+    }
+    next();
+  });
+
   // Apply general API rate limit
   app.use("/api/", apiLimiter);
 
@@ -117,12 +143,15 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   const MEDIA_DIR = path.resolve("./data/media");
   app.get("/api/media/:filename", authMiddleware(), (req: Request, res: Response) => {
     try {
-      const filename = req.params.filename;
-      // Security: prevent directory traversal
-      if (filename.includes("..") || filename.includes("/") || filename.includes("\\")) {
+      const filename = path.basename(String(req.params.filename));
+      // Security: prevent directory traversal (canonical path check)
+      if (!filename || filename !== String(req.params.filename) || filename.includes("..")) {
         return res.status(400).json({ error: "Invalid filename" });
       }
-      const filepath = path.join(MEDIA_DIR, filename);
+      const filepath = path.resolve(MEDIA_DIR, filename);
+      if (!filepath.startsWith(MEDIA_DIR + path.sep)) {
+        return res.status(400).json({ error: "Invalid filename" });
+      }
       if (!fs.existsSync(filepath)) {
         return res.status(404).json({ error: "Media not found" });
       }
@@ -188,7 +217,8 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
       res.cookie("token", token, { httpOnly: true, maxAge: 7 * 24 * 60 * 60 * 1000, sameSite: "lax", path: "/", secure: process.env.NODE_ENV === "production" });
       const { password: _, ...safeUser } = user;
-      res.json({ user: safeUser, token });
+      // Cookie is the sole auth transport — do not echo the session token in JSON
+      res.json({ user: safeUser });
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
       return res.status(500).json({ message: "خطأ في الخادم" });
@@ -320,13 +350,16 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.get(api.messages.list.path, authMiddleware(), async (req, res) => {
-    const { platform, status, search, limit, offset } = req.query;
+    const { platform, status, search, limit, offset, conversationId } = req.query;
+    const clampedLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
+    const clampedOffset = Math.max(Number(offset) || 0, 0);
     const msgs = await storage.getMessages({
       platform: platform as string,
       status: status as string,
       search: search as string,
-      limit: limit ? Number(limit) : undefined,
-      offset: offset ? Number(offset) : undefined,
+      conversationId: conversationId as string,
+      limit: clampedLimit,
+      offset: clampedOffset,
     });
     res.json(msgs);
   });
@@ -338,7 +371,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Edit message content
-  app.patch("/api/messages/:id", authMiddleware(), async (req, res) => {
+  app.patch("/api/messages/:id", authMiddleware("moderator"), async (req, res) => {
     try {
       const id = Number(req.params.id);
       const msg = await storage.getMessage(id);
@@ -363,10 +396,25 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // ======================
-  // WEBHOOK (public endpoint - rate limited)
+  // WEBHOOK (public endpoint - rate limited + shared secret)
   // ======================
   app.post(api.webhook.receive.path, webhookLimiter, async (req, res) => {
     try {
+      const webhookSecret = process.env.WEBHOOK_SECRET;
+      if (!webhookSecret) {
+        return res.status(503).json({ message: "Webhook not configured (WEBHOOK_SECRET missing)" });
+      }
+      // Header-only — never accept ?secret= (leaks via logs/proxies)
+      const providedSecret =
+        (req.headers["x-webhook-secret"] as string | undefined) ||
+        (req.headers["x-api-key"] as string | undefined);
+      const sessionToken = req.headers.authorization?.replace("Bearer ", "") || req.cookies?.token;
+      const hasSession = !!(sessionToken && getSession(sessionToken));
+
+      if (!hasSession && providedSecret !== webhookSecret) {
+        return res.status(401).json({ message: "Webhook secret required" });
+      }
+
       const input = api.webhook.receive.input.parse(req.body);
       const senderPhone = input.sender.phone || input.sender.id;
 
@@ -1097,6 +1145,51 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json(await storage.getTemplates());
   });
 
+  // Export/import/bulk MUST be registered before "/:id" or "export" is treated as an id
+  app.get("/api/templates/export", authMiddleware("admin"), async (_req, res) => {
+    const all = await storage.getTemplates();
+    const exportData = all.map(({ id, usageCount, createdAt, updatedAt, ...rest }: any) => rest);
+    res.setHeader("Content-Disposition", "attachment; filename=templates-export.json");
+    res.json(exportData);
+  });
+
+  app.post("/api/templates/import", authMiddleware("admin"), async (req, res) => {
+    try {
+      const items = req.body;
+      if (!Array.isArray(items)) return res.status(400).json({ message: "يجب إرسال مصفوفة من القوالب" });
+      let imported = 0, skipped = 0;
+      for (const item of items) {
+        try {
+          const data = insertTemplateSchema.parse(item);
+          await storage.createTemplate(data);
+          imported++;
+        } catch { skipped++; }
+      }
+      emitDataChanged("templates", "created");
+      res.json({ message: `تم استيراد ${imported} قالب، تم تخطي ${skipped}` });
+    } catch {
+      res.status(500).json({ message: "خطأ في استيراد القوالب" });
+    }
+  });
+
+  app.post("/api/templates/bulk", authMiddleware("admin"), async (req, res) => {
+    try {
+      const { action, ids, data } = req.body;
+      if (!Array.isArray(ids) || ids.length === 0) return res.status(400).json({ message: "يجب تحديد قوالب" });
+      if (action === "delete") {
+        await storage.bulkDeleteTemplates(ids);
+      } else if (action === "update") {
+        await storage.bulkUpdateTemplates(ids, data || {});
+      } else {
+        return res.status(400).json({ message: "إجراء غير صالح" });
+      }
+      emitDataChanged("templates", action === "delete" ? "deleted" : "updated");
+      res.json({ message: `تم تنفيذ العملية على ${ids.length} قالب` });
+    } catch {
+      res.status(500).json({ message: "خطأ في العملية الجماعية" });
+    }
+  });
+
   app.get("/api/templates/:id", authMiddleware(), async (req, res) => {
     const t = await storage.getTemplate(Number(req.params.id));
     if (!t) return res.status(404).json({ message: "القالب غير موجود" });
@@ -1155,53 +1248,6 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json({ message: "تم إعادة تعيين عداد الاستخدام" });
   });
 
-  // Export templates as JSON
-  app.get("/api/templates/export", authMiddleware("admin"), async (_req, res) => {
-    const all = await storage.getTemplates();
-    const exportData = all.map(({ id, usageCount, createdAt, updatedAt, ...rest }: any) => rest);
-    res.setHeader("Content-Disposition", "attachment; filename=templates-export.json");
-    res.json(exportData);
-  });
-
-  // Import templates from JSON
-  app.post("/api/templates/import", authMiddleware("admin"), async (req, res) => {
-    try {
-      const items = req.body;
-      if (!Array.isArray(items)) return res.status(400).json({ message: "يجب إرسال مصفوفة من القوالب" });
-      let imported = 0, skipped = 0;
-      for (const item of items) {
-        try {
-          const data = insertTemplateSchema.parse(item);
-          await storage.createTemplate(data);
-          imported++;
-        } catch { skipped++; }
-      }
-      emitDataChanged("templates", "created");
-      res.json({ message: `تم استيراد ${imported} قالب، تم تخطي ${skipped}` });
-    } catch {
-      res.status(500).json({ message: "خطأ في استيراد القوالب" });
-    }
-  });
-
-  // Bulk operations
-  app.post("/api/templates/bulk", authMiddleware("admin"), async (req, res) => {
-    try {
-      const { action, ids, data } = req.body;
-      if (!Array.isArray(ids) || ids.length === 0) return res.status(400).json({ message: "يجب تحديد قوالب" });
-      if (action === "delete") {
-        await storage.bulkDeleteTemplates(ids);
-      } else if (action === "update") {
-        await storage.bulkUpdateTemplates(ids, data || {});
-      } else {
-        return res.status(400).json({ message: "إجراء غير صالح" });
-      }
-      emitDataChanged("templates", action === "delete" ? "deleted" : "updated");
-      res.json({ message: `تم تنفيذ العملية على ${ids.length} قالب` });
-    } catch {
-      res.status(500).json({ message: "خطأ في العملية الجماعية" });
-    }
-  });
-
   // ======================
   // BLOCKED WORDS ROUTES
   // ======================
@@ -1256,12 +1302,12 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.delete("/api/violations", authMiddleware("admin"), async (_req, res) => {
     await storage.clearViolations();
-    emitDataChanged("violations", "cleared");
+    emitDataChanged("violations", "deleted");
     res.json({ message: "تم مسح جميع المخالفات" });
   });
 
   app.delete("/api/violations/phone/:phone", authMiddleware("admin"), async (req, res) => {
-    await storage.deleteViolationsByPhone(req.params.phone);
+    await storage.deleteViolationsByPhone(String(req.params.phone));
     emitDataChanged("violations", "deleted");
     res.json({ message: "تم حذف مخالفات هذا الرقم" });
   });
@@ -1475,7 +1521,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           console.log("[Copilot] Failed to auto-save config:", e.message);
         }
 
-        return res.json({ status: "ready", token: copilotToken, github_token: data.access_token });
+        return res.json({ status: "ready" });
       }
 
       // Still waiting
@@ -1529,16 +1575,27 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   app.get(api.settings.telegram.path, authMiddleware("admin"), async (_req, res) => {
-    res.json(await storage.getTelegramConfig());
+    const config = await storage.getTelegramConfig();
+    if (!config) return res.json(null);
+    const token = config.botToken || "";
+    const masked =
+      token.length > 8 ? `${"•".repeat(Math.min(token.length - 4, 24))}${token.slice(-4)}` : token ? "••••" : "";
+    res.json({ ...config, botToken: masked, botTokenSet: !!token });
   });
 
   app.patch(api.settings.updateTelegram.path, authMiddleware("admin"), async (req, res) => {
     try {
       const data = updateTelegramConfigSchema.parse(req.body);
+      // Ignore masked placeholder tokens from the UI — keep the real secret in DB
+      if (typeof data.botToken === "string" && (data.botToken.includes("•") || data.botToken === "••••")) {
+        delete (data as any).botToken;
+      }
       const config = await storage.updateTelegramConfig(data);
-      // Reload telegram bot config after update
       await telegramBot.reloadConfig();
-      res.json(config);
+      const token = config?.botToken || "";
+      const masked =
+        token.length > 8 ? `${"•".repeat(Math.min(token.length - 4, 24))}${token.slice(-4)}` : token ? "••••" : "";
+      res.json({ ...config, botToken: masked, botTokenSet: !!token });
     } catch (err: any) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
       res.status(500).json({ message: "خطأ في تحديث إعدادات تيليجرام" });
@@ -1584,7 +1641,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         messagesToday: stats.today || 0,
         messagesTotal: stats.total || 0,
         commandsUsed: 0,
-        lastActive: stats.lastActive || null,
+        lastActive: null,
         successRate: stats.total ? Math.round((stats.success / stats.total) * 100) : 0,
       });
     } catch (error: any) {
@@ -1738,7 +1795,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Schedule a single message
-  app.post("/api/queue/schedule-message", authMiddleware(), async (req, res) => {
+  app.post("/api/queue/schedule-message", authMiddleware("moderator"), async (req, res) => {
     try {
       const data = scheduleMessageSchema.parse(req.body);
       
@@ -1765,7 +1822,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Schedule a broadcast
-  app.post("/api/queue/schedule-broadcast", authMiddleware(), async (req, res) => {
+  app.post("/api/queue/schedule-broadcast", authMiddleware("moderator"), async (req, res) => {
     try {
       const data = scheduleBroadcastSchema.parse(req.body);
       
@@ -1797,7 +1854,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Edit a pending job
-  app.patch("/api/queue/jobs/:jobId", authMiddleware(), async (req, res) => {
+  app.patch("/api/queue/jobs/:jobId", authMiddleware("moderator"), async (req, res) => {
     try {
       const jobId = Array.isArray(req.params.jobId) ? req.params.jobId[0] : req.params.jobId;
       const data = editJobSchema.parse(req.body);
@@ -1821,7 +1878,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Cancel a job
-  app.delete("/api/queue/jobs/:jobId", authMiddleware(), async (req, res) => {
+  app.delete("/api/queue/jobs/:jobId", authMiddleware("moderator"), async (req, res) => {
     try {
       const jobId = Array.isArray(req.params.jobId) ? req.params.jobId[0] : req.params.jobId;
       const success = await messageQueue.cancelJob(jobId);
@@ -1837,7 +1894,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Bulk cancel jobs
-  app.post("/api/queue/bulk-cancel", authMiddleware(), async (req, res) => {
+  app.post("/api/queue/bulk-cancel", authMiddleware("moderator"), async (req, res) => {
     try {
       const { jobIds } = req.body;
       if (!Array.isArray(jobIds) || jobIds.length === 0) {
@@ -1851,7 +1908,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Retry a failed job
-  app.post("/api/queue/retry/:dbId", authMiddleware(), async (req, res) => {
+  app.post("/api/queue/retry/:dbId", authMiddleware("moderator"), async (req, res) => {
     try {
       const dbId = parseInt(req.params.dbId as string);
       if (isNaN(dbId)) return res.status(400).json({ message: "Invalid job ID" });
@@ -1866,12 +1923,12 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Pause/Resume queue
-  app.post("/api/queue/pause", authMiddleware(), async (req, res) => {
+  app.post("/api/queue/pause", authMiddleware("moderator"), async (req, res) => {
     messageQueue.pauseQueue();
     res.json({ success: true, paused: true });
   });
 
-  app.post("/api/queue/resume", authMiddleware(), async (req, res) => {
+  app.post("/api/queue/resume", authMiddleware("moderator"), async (req, res) => {
     messageQueue.resumeQueue();
     res.json({ success: true, paused: false });
   });
@@ -1910,7 +1967,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Create workflow
-  app.post("/api/workflows", authMiddleware(), async (req, res) => {
+  app.post("/api/workflows", authMiddleware("admin"), async (req, res) => {
     try {
       const { steps, ...workflowData } = req.body;
       const wf = await storage.createWorkflow(workflowData);
@@ -1939,7 +1996,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Update workflow
-  app.patch("/api/workflows/:id", authMiddleware(), async (req, res) => {
+  app.patch("/api/workflows/:id", authMiddleware("admin"), async (req, res) => {
     try {
       const id = parseInt(req.params.id as string);
       const { steps, ...updates } = req.body;
@@ -1967,7 +2024,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Delete workflow
-  app.delete("/api/workflows/:id", authMiddleware(), async (req, res) => {
+  app.delete("/api/workflows/:id", authMiddleware("admin"), async (req, res) => {
     try {
       const id = parseInt(req.params.id as string);
       await storage.deleteWorkflow(id);
@@ -1978,7 +2035,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Toggle workflow active state
-  app.post("/api/workflows/:id/toggle", authMiddleware(), async (req, res) => {
+  app.post("/api/workflows/:id/toggle", authMiddleware("admin"), async (req, res) => {
     try {
       const id = parseInt(req.params.id as string);
       const wf = await storage.getWorkflow(id);
@@ -2005,7 +2062,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Cancel a workflow session
-  app.delete("/api/workflow-sessions/:id", authMiddleware(), async (req, res) => {
+  app.delete("/api/workflow-sessions/:id", authMiddleware("moderator"), async (req, res) => {
     try {
       const id = parseInt(req.params.id as string);
       await storage.updateWorkflowSession(id, { status: "cancelled", completedAt: new Date() });
@@ -2019,13 +2076,15 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // WORKFLOW STEP ROUTES
   // ======================
   // Add a step to a workflow
-  app.post("/api/workflows/:id/steps", authMiddleware(), async (req, res) => {
+  app.post("/api/workflows/:id/steps", authMiddleware("admin"), async (req, res) => {
     try {
       const workflowId = parseInt(req.params.id as string);
       const existingSteps = await storage.getWorkflowSteps(workflowId);
+      const maxOrder = existingSteps.reduce((m, s) => Math.max(m, s.stepOrder ?? 0), 0);
       const step = await storage.createWorkflowStep({
         workflowId,
-        stepOrder: req.body.stepOrder ?? existingSteps.length,
+        // 1-based stepOrder so UI numbers match engine jumps
+        stepOrder: req.body.stepOrder ?? (maxOrder > 0 ? maxOrder + 1 : existingSteps.length + 1),
         type: req.body.type,
         label: req.body.label || null,
         config: typeof req.body.config === "string" ? req.body.config : JSON.stringify(req.body.config || {}),
@@ -2038,7 +2097,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Update a single step
-  app.patch("/api/workflows/:id/steps/:stepId", authMiddleware(), async (req, res) => {
+  app.patch("/api/workflows/:id/steps/:stepId", authMiddleware("admin"), async (req, res) => {
     try {
       const stepId = parseInt(req.params.stepId as string);
       const updates: any = {};
@@ -2055,7 +2114,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Delete a step
-  app.delete("/api/workflows/:id/steps/:stepId", authMiddleware(), async (req, res) => {
+  app.delete("/api/workflows/:id/steps/:stepId", authMiddleware("admin"), async (req, res) => {
     try {
       const stepId = parseInt(req.params.stepId as string);
       await storage.deleteWorkflowStep(stepId);
@@ -2091,7 +2150,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
-  app.post("/api/products", authMiddleware(), async (req, res) => {
+  app.post("/api/products", authMiddleware("admin"), async (req, res) => {
     try {
       const p = await storage.createProduct(req.body);
       res.json(p);
@@ -2100,7 +2159,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
-  app.patch("/api/products/:id", authMiddleware(), async (req, res) => {
+  app.patch("/api/products/:id", authMiddleware("admin"), async (req, res) => {
     try {
       const id = parseInt(req.params.id as string);
       const p = await storage.updateProduct(id, req.body);
@@ -2110,7 +2169,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
-  app.delete("/api/products/:id", authMiddleware(), async (req, res) => {
+  app.delete("/api/products/:id", authMiddleware("admin"), async (req, res) => {
     try {
       const id = parseInt(req.params.id as string);
       await storage.deleteProduct(id);
@@ -2155,7 +2214,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
-  app.patch("/api/orders/:id", authMiddleware(), async (req, res) => {
+  app.patch("/api/orders/:id", authMiddleware("moderator"), async (req, res) => {
     try {
       const id = parseInt(req.params.id as string);
       const o = await storage.updateOrder(id, req.body);
@@ -2166,7 +2225,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // Approve/reject an order (also handles workflow session resumption)
-  app.post("/api/orders/:id/action", authMiddleware(), async (req, res) => {
+  app.post("/api/orders/:id/action", authMiddleware("moderator"), async (req, res) => {
     try {
       const id = parseInt(req.params.id as string);
       const { action, adminNotes } = req.body;
@@ -2185,7 +2244,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
-  app.delete("/api/orders/:id", authMiddleware(), async (req, res) => {
+  app.delete("/api/orders/:id", authMiddleware("admin"), async (req, res) => {
     try {
       const id = parseInt(req.params.id as string);
       await storage.deleteOrder(id);
@@ -2202,17 +2261,81 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const { default: whatsappRouter, setupWhatsAppHandler } = await import("./integrations/whatsapp-routes");
     const telegramRouter = (await import("./integrations/telegram-routes")).default;
     app.use("/api/whatsapp", authMiddleware(), whatsappRouter);
-    app.use("/api/telegram", authMiddleware(), telegramRouter);
+    app.use("/api/telegram", authMiddleware("moderator"), telegramRouter);
     
     // Setup WhatsApp message handler to process incoming messages
     setupWhatsAppHandler(async (msg) => {
       try {
-        console.log(`[WhatsApp] 📩 ${msg.senderName} (${msg.from}): "${msg.body.substring(0, 80)}"${msg.isGroup ? ` [Group: ${msg.groupName}]` : ""}`);
+        console.log(`[WhatsApp] 📩 ${msg.senderName} (${msg.from}): "${msg.body.substring(0, 80)}"${msg.isGroup ? ` [Group: ${msg.groupName}]` : ""}${msg.fromMe ? " [fromMe]" : ""}`);
         
-        // Skip status@broadcast and @lid messages (extra safety)
-        const senderPhone = msg.from.replace(/@(c\.us|g\.us|s\.whatsapp\.net)$/i, "");
-        if (senderPhone === "status@broadcast" || senderPhone.includes("@broadcast") || senderPhone.includes("@lid")) {
-          console.log(`[WhatsApp] ⏭️ Skipping status/lid message from: ${senderPhone}`);
+        // Skip WhatsApp Status/Story only — @lid is a normal DM identity
+        const senderPhone = msg.from.replace(/@(c\.us|g\.us|s\.whatsapp\.net|lid)$/i, "");
+        if (msg.from === "status@broadcast" || msg.from?.includes("@broadcast") || senderPhone === "status@broadcast") {
+          console.log(`[WhatsApp] ⏭️ Skipping status broadcast from: ${msg.from}`);
+          return null;
+        }
+
+        const conversationId =
+          msg.conversationId ||
+          (msg.isGroup ? (msg.groupId || `${senderPhone}@g.us`) : (msg.from.includes("@") ? msg.from : `${senderPhone}@c.us`));
+
+        // Own messages: persist for Conversations UI only — never run bot/AI
+        if (msg.fromMe) {
+          const botSettings = await storage.getBotSettings();
+          if (botSettings.saveConversations) {
+            const existing = await storage.getMessageByMessageId(msg.id);
+            if (!existing) {
+              const savedMsg = await storage.createMessage({
+                messageId: msg.id,
+                webhookId: "whatsapp-live",
+                senderName: "أنت",
+                senderPhone,
+                senderPlatform: "whatsapp",
+                content: msg.body,
+                messageType: msg.mediaType || "text",
+                status: "sent",
+                isGroup: msg.isGroup,
+                groupName: msg.groupName,
+                responseMethod: "from_me",
+                direction: "outbound",
+                conversationId,
+                metadata: msg.mediaUrl ? {
+                  hasMedia: true,
+                  mediaType: msg.mediaType,
+                  mediaUrl: msg.mediaUrl,
+                  mediaPath: msg.mediaPath,
+                  mediaFilename: msg.mediaFilename,
+                  mediaMimetype: msg.mediaMimetype,
+                  isThumbnail: !!(msg as any).isThumbnail,
+                } : undefined,
+              });
+              emitNewMessage({
+                id: savedMsg?.id || msg.id,
+                messageId: msg.id,
+                senderName: "أنت",
+                senderPhone,
+                content: msg.body,
+                messageType: msg.mediaType || "text",
+                platform: "whatsapp",
+                isGroup: msg.isGroup,
+                groupName: msg.groupName,
+                status: "sent",
+                direction: "outbound",
+                conversationId,
+                createdAt: new Date().toISOString(),
+                metadata: msg.mediaUrl ? {
+                  hasMedia: true,
+                  mediaType: msg.mediaType,
+                  mediaUrl: msg.mediaUrl,
+                  mediaPath: msg.mediaPath,
+                  mediaFilename: msg.mediaFilename,
+                  mediaMimetype: msg.mediaMimetype,
+                  isThumbnail: !!(msg as any).isThumbnail,
+                } : undefined,
+              });
+              emitDataChanged("whatsapp-chats", "updated");
+            }
+          }
           return null;
         }
         
@@ -2273,7 +2396,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
               isGroup: msg.isGroup,
               groupName: msg.groupName,
               responseMethod: "contact_blocked",
-              conversationId: msg.isGroup ? (msg.groupId || msg.groupName || senderPhone) : senderPhone,
+              conversationId: msg.isGroup ? (msg.groupId || msg.groupName || senderPhone) : (msg.from.includes("@") ? msg.from : `${senderPhone}@c.us`),
             });
             
             // Re-apply real WhatsApp block immediately (they bypassed somehow)
@@ -2532,11 +2655,15 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             const wfResult = await workflowEngine.processIncomingMessage(
               msg.body, senderPhone, msg.senderName, msg.isGroup, "whatsapp"
             );
-            if (wfResult && wfResult.response) {
-              response = wfResult.response;
+            if (wfResult) {
               responseMethod = "workflow";
-              console.log(`[WhatsApp] 🔄 Workflow response for ${senderPhone}: "${response?.substring(0, 60)}"`);
-              // If the workflow handled the message, skip the keyword engine
+              if (wfResult.response) {
+                response = wfResult.response;
+                console.log(`[WhatsApp] 🔄 Workflow response for ${senderPhone}: "${response?.substring(0, 60)}"`);
+              } else if (wfResult.handled) {
+                console.log(`[WhatsApp] 🔄 Workflow handled (no text) for ${senderPhone}`);
+              }
+              // Active/new session always skips keyword engine — even when response is null
             }
           } catch (wfError) {
             console.error("[WhatsApp] Workflow engine error:", (wfError as Error).message);
@@ -2544,7 +2671,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         }
         
         // ===== Process keyword engine (only if workflow didn't handle it) =====
-        const keywordResult = (shouldRespond && !response) ? await processKeywordRules(msg.body, msg.isGroup, "whatsapp", senderPhone, msg.mediaType || "text", msg.groupId) : { matched: false };
+        const keywordResult = (shouldRespond && responseMethod !== "workflow" && !response) ? await processKeywordRules(msg.body, msg.isGroup, "whatsapp", senderPhone, msg.mediaType || "text", msg.groupId) : { matched: false };
         
         if (keywordResult.matched) {
           console.log(`[WhatsApp] ✓ Rule: ${keywordResult.rule?.name}`);
@@ -2642,7 +2769,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
               responseMethod = "ai_fallback";
             }
           }
-        } else if (shouldRespond && isNewContact && botSettings.welcomeEnabled && botSettings.welcomeMessage) {
+        } else if (shouldRespond && responseMethod !== "workflow" && isNewContact && botSettings.welcomeEnabled && botSettings.welcomeMessage) {
           // Send welcome message for new contacts
           response = botSettings.welcomeMessage;
           responseMethod = "welcome";
@@ -2667,14 +2794,15 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             groupName: msg.groupName,
             responseMethod,
             matchedRuleId: keywordResult.rule?.id,
-            conversationId: msg.isGroup ? (msg.groupId || msg.groupName || senderPhone) : senderPhone,
-            metadata: msg.hasMedia ? {
+            conversationId,
+            metadata: msg.mediaUrl ? {
               hasMedia: true,
               mediaType: msg.mediaType,
               mediaUrl: msg.mediaUrl,
               mediaPath: msg.mediaPath,
               mediaFilename: msg.mediaFilename,
               mediaMimetype: msg.mediaMimetype,
+              isThumbnail: !!(msg as any).isThumbnail,
             } : undefined,
           });
           
@@ -2692,16 +2820,20 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
             aiResponse: response,
             status: response ? "success" : "no_response",
             responseMethod,
+            direction: "inbound",
+            conversationId,
             createdAt: new Date().toISOString(),
-            metadata: msg.hasMedia ? {
+            metadata: msg.mediaUrl ? {
               hasMedia: true,
               mediaType: msg.mediaType,
               mediaUrl: msg.mediaUrl,
               mediaPath: msg.mediaPath,
               mediaFilename: msg.mediaFilename,
               mediaMimetype: msg.mediaMimetype,
+              isThumbnail: !!(msg as any).isThumbnail,
             } : undefined,
           });
+          emitDataChanged("whatsapp-chats", "updated");
           
           // Also emit stats update
           try {

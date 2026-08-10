@@ -4,7 +4,7 @@
  * Features:
  * - Reply Keyboard (persistent buttons)
  * - Session Management (multi-step commands)
- * - Interactive workflows
+ * - Order approve/reject for workflows
  * - Beautiful formatting & emojis
  * - Advanced validation
  * - Template messages
@@ -1123,6 +1123,10 @@ class TelegramBotService extends EventEmitter {
           });
         }
 
+        text += `\n\n🛒 *الطلبات:*\n`;
+        text += `  ✅ \`/approve_ORD-xxx\` - الموافقة على طلب\n`;
+        text += `  ❌ \`/reject_ORD-xxx\` - رفض طلب\n`;
+
         text += `\n\n💡 *نصيحة:* استخدم الأزرار في القائمة للوصول السريع!`;
 
         return text;
@@ -2219,6 +2223,19 @@ class TelegramBotService extends EventEmitter {
       this.bot = new BotConstructor(config.token, { polling: true });
       this.isRunning = true;
 
+      // Surface polling failures (409 conflict, invalid token, network) instead of dying silently
+      this.bot.on("polling_error", (error: any) => {
+        const code = error?.code || error?.response?.statusCode || "UNKNOWN";
+        console.error(`[Telegram Bot] ⚠️ Polling error [${code}]: ${error?.message || error}`);
+        if (code === "ETELEGRAM" && /409/.test(String(error?.message))) {
+          console.error("[Telegram Bot] Another instance is polling the same token — stopping this one.");
+          this.stop().catch(() => {});
+        }
+      });
+      this.bot.on("error", (error: any) => {
+        console.error("[Telegram Bot] ⚠️ Bot error:", error?.message || error);
+      });
+
       console.log("[Telegram Bot] Initializing enhanced bot with Reply Keyboard...");
 
       // Handle messages
@@ -2234,8 +2251,28 @@ class TelegramBotService extends EventEmitter {
 
         // Handle commands
         if (text?.startsWith("/")) {
+          // Workflow order approve/reject: /approve_ORD-xxx or /approve ORD-xxx
+          const approveMatch = text.match(/^\/approve[_\s]+(\S+)/i);
+          const rejectMatch = text.match(/^\/reject[_\s]+(\S+)/i);
+          if (approveMatch || rejectMatch) {
+            const orderNumber = (approveMatch || rejectMatch)![1].replace(/[@.].*$/, "");
+            const action = approveMatch ? "approve" as const : "reject" as const;
+            try {
+              const { workflowEngine } = await import("../workflow-engine");
+              const result = await workflowEngine.handleAdminAction(orderNumber, action);
+              await this.bot.sendMessage(chatId, result);
+            } catch (error: any) {
+              await this.bot.sendMessage(
+                chatId,
+                MessageFormatter.error("فشل معالجة الطلب", error.message),
+                { parse_mode: "Markdown" }
+              );
+            }
+            return;
+          }
+
           const [commandWithSlash, ...args] = text.split(" ");
-          const commandName = commandWithSlash.substring(1);
+          const commandName = commandWithSlash.substring(1).split("@")[0];
           const command = this.commands.get(commandName);
 
           if (command) {
@@ -2299,6 +2336,8 @@ class TelegramBotService extends EventEmitter {
       this.emit("ready");
     } catch (error) {
       console.error("[Telegram Bot] Initialization error:", error);
+      // Reset state so the next attempt isn't blocked by the isRunning guard
+      await this.stop().catch(() => {});
       this.emit("error", error);
       throw error;
     }
@@ -2442,15 +2481,29 @@ class TelegramBotService extends EventEmitter {
     await this.sendNotification(message);
   }
 
+  /** Alias used by workflow-engine and legacy callers */
+  async notifyAdmin(title: string, body: string): Promise<boolean> {
+    try {
+      await this.sendAlert(title, body);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Stop bot
    */
   async stop(): Promise<void> {
     if (this.bot) {
-      await this.bot.stopPolling();
-      this.isRunning = false;
+      try {
+        await this.bot.stopPolling();
+      } catch (error) {
+        console.error("[Telegram Bot] Error stopping polling:", (error as Error).message);
+      }
       this.bot = null;
     }
+    this.isRunning = false;
   }
 
   /**
@@ -2460,11 +2513,25 @@ class TelegramBotService extends EventEmitter {
     return this.isRunning;
   }
 
+  /** Runtime status for admin UI (not just DB flags) */
+  getRuntimeStatus() {
+    return {
+      isRunning: this.isRunning,
+      isActive: !!this.config?.isActive,
+      hasToken: !!this.config?.token,
+      hasAdminId: !!this.config?.adminChatId,
+      adminChatId: this.config?.adminChatId || null,
+      forwardEnabled: this.forwardEnabled,
+      sessionCount: this.sessionManager.count(),
+    };
+  }
+
   /**
    * Reload configuration
    */
   async reloadConfig(): Promise<void> {
     try {
+      const previousToken = this.config?.token || "";
       const [config] = await db.select().from(telegramConfig).limit(1);
 
       if (config) {
@@ -2491,9 +2558,40 @@ class TelegramBotService extends EventEmitter {
 
         console.log("[Telegram Bot] Config reloaded successfully");
         console.log(`[Telegram Bot] Config details: isActive=${this.config.isActive} forwardEnabled=${this.forwardEnabled} forwardAllMessages=${this.forwardAllMessages} forwardKeywords=[${this.forwardKeywords.join(', ')}] includeContactInfo=${this.includeContactInfo}`);
+
+        await this.applyLifecycle(previousToken);
       }
     } catch (error) {
       console.error("[Telegram Bot] Error reloading config:", error);
+    }
+  }
+
+  /**
+   * Start/stop/restart polling so the saved `isActive` flag takes effect immediately,
+   * without needing a server restart.
+   */
+  private async applyLifecycle(previousToken: string): Promise<void> {
+    const shouldRun = !!this.config?.isActive && !!this.config?.token;
+    const tokenChanged = !!previousToken && previousToken !== this.config?.token;
+
+    if (!shouldRun) {
+      if (this.isRunning) {
+        console.log("[Telegram Bot] 🛑 Deactivated — stopping polling");
+        await this.stop();
+      }
+      return;
+    }
+
+    if (this.isRunning && tokenChanged) {
+      console.log("[Telegram Bot] 🔄 Token changed — restarting polling");
+      await this.stop();
+    }
+
+    if (!this.isRunning) {
+      console.log("[Telegram Bot] 🤖 Activated — starting polling");
+      const config = this.config!;
+      this.isRunning = false;
+      await this.initialize(config);
     }
   }
 

@@ -4,3 +4,20 @@ dist
 server/public
 vite.config.ts.*
 *.tar.gz
+
+# Secrets & local env
+.env
+.env.local
+.env.*.local
+
+# Runtime data (PII / sessions / browser profiles)
+data/sessions.json
+data/media/
+data/mysql/
+data/mysql-run/
+data/mysql-tmp/
+data/whatsapp-sessions/
+data/*.sock
+*.log
+
+.wwebjs_cache/
