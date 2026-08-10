@@ -1,6 +1,6 @@
 /**
- * بناء العمليات - نسخة مبسطة
- * تصميم سهل مع تعديل مباشر وإضافة خطوات سريعة
+ * بناء العمليات - تجربة مبسّطة
+ * قوالب جاهزة + جلسات ثابتة + موافقة بأزرار تيليجرام
  */
 
 import { useState, useCallback, useMemo, useEffect } from "react";
@@ -12,13 +12,14 @@ import {
   useOrders, useOrderStats, useOrderMutations,
 } from "@/hooks/use-api";
 import { useToast } from "@/hooks/use-toast";
+import { WORKFLOW_TEMPLATES, type WorkflowTemplate } from "@shared/workflow-templates";
 import {
   Workflow, Plus, Trash2, Play, MessageSquare, X,
   Clock, Image, Bell, CheckCircle, Loader2, AlertCircle,
   Save, Power, PowerOff, CreditCard, UserCheck, GitBranch, Pause,
   Variable, Edit, Search, ArrowRight, Check, XCircle,
   ShoppingCart, Package, Users, Layers, ChevronDown, ChevronUp,
-  Target, ClipboardList, Share2, ArrowUp, ArrowDown,
+  Target, ClipboardList, Share2, ArrowUp, ArrowDown, Sparkles, StopCircle,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -30,7 +31,7 @@ type StepType =
   | "collect_input" | "condition" | "admin_approval"
   | "send_payment" | "set_variable" | "delay"
   | "telegram_alert" | "api_call" | "goto_step"
-  | "list_products" | "create_order";
+  | "list_products" | "create_order" | "end_flow";
 
 interface StepMeta {
   label: string;
@@ -44,13 +45,14 @@ interface StepMeta {
 const STEPS: Record<StepType, StepMeta> = {
   send_message:    { label: "إرسال رسالة",      icon: MessageSquare, color: "text-green-400",   bg: "bg-green-500/15 border-green-500/30",  hint: "أرسل رسالة نصية للعميل", category: "basic" },
   send_image:      { label: "إرسال صورة",       icon: Image,         color: "text-blue-400",    bg: "bg-blue-500/15 border-blue-500/30",    hint: "أرسل صورة مع تعليق",     category: "basic" },
-  collect_input:   { label: "اسأل العميل",       icon: ClipboardList, color: "text-teal-400",    bg: "bg-teal-500/15 border-teal-500/30",    hint: "اسأل سؤال واحفظ الجواب", category: "basic" },
+  collect_input:   { label: "اسأل العميل",       icon: ClipboardList, color: "text-teal-400",    bg: "bg-teal-500/15 border-teal-500/30",    hint: "اسأل + خيارات + حفظ الرد", category: "basic" },
   wait_for_reply:  { label: "انتظر الرد",        icon: Pause,         color: "text-amber-400",   bg: "bg-amber-500/15 border-amber-500/30",  hint: "انتظر رد العميل",        category: "basic" },
-  list_products:   { label: "عرض المنتجات",      icon: Package,       color: "text-sky-400",     bg: "bg-sky-500/15 border-sky-500/30",      hint: "أرسل قائمة المنتجات",    category: "basic" },
+  list_products:   { label: "عرض المنتجات",      icon: Package,       color: "text-sky-400",     bg: "bg-sky-500/15 border-sky-500/30",      hint: "يربط تلقائياً بالسؤال التالي", category: "basic" },
   create_order:    { label: "إنشاء طلب",         icon: ShoppingCart,  color: "text-lime-400",    bg: "bg-lime-500/15 border-lime-500/30",    hint: "أنشئ طلب من الجلسة",     category: "basic" },
-  condition:       { label: "شرط",              icon: GitBranch,     color: "text-violet-400",  bg: "bg-violet-500/15 border-violet-500/30", hint: "تفرع حسب شرط",          category: "logic" },
   send_payment:    { label: "طلب دفع",          icon: CreditCard,    color: "text-emerald-400", bg: "bg-emerald-500/15 border-emerald-500/30", hint: "أرسل تفاصيل الدفع",   category: "basic" },
-  admin_approval:  { label: "موافقة المدير",     icon: UserCheck,     color: "text-orange-400",  bg: "bg-orange-500/15 border-orange-500/30", hint: "أرسل طلب موافقة للمدير", category: "logic" },
+  admin_approval:  { label: "موافقة المدير",     icon: UserCheck,     color: "text-orange-400",  bg: "bg-orange-500/15 border-orange-500/30", hint: "أزرار موافقة/رفض في تيليجرام", category: "logic" },
+  condition:       { label: "شرط",              icon: GitBranch,     color: "text-violet-400",  bg: "bg-violet-500/15 border-violet-500/30", hint: "تفرع حسب اختيار/موافقة", category: "logic" },
+  end_flow:        { label: "إنهاء العملية",     icon: StopCircle,    color: "text-rose-400",    bg: "bg-rose-500/15 border-rose-500/30",    hint: "أرسل رسالة واختم الجلسة", category: "logic" },
   telegram_alert:  { label: "تنبيه تيليجرام",    icon: Bell,          color: "text-purple-400",  bg: "bg-purple-500/15 border-purple-500/30", hint: "أرسل تنبيه عبر تيليجرام", category: "logic" },
   delay:           { label: "انتظار",           icon: Clock,         color: "text-yellow-400",  bg: "bg-yellow-500/15 border-yellow-500/30", hint: "انتظر فترة زمنية",       category: "advanced" },
   set_variable:    { label: "تعيين متغير",       icon: Variable,      color: "text-pink-400",    bg: "bg-pink-500/15 border-pink-500/30",    hint: "احفظ قيمة في متغير",     category: "advanced" },
@@ -88,12 +90,15 @@ export default function WorkflowBuilder() {
   // ---- حالة العمليات ----
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
+  const [createMode, setCreateMode] = useState<"blank" | "templates">("templates");
   const [editingName, setEditingName] = useState(false);
   const [newName, setNewName] = useState("");
   const [newKeywords, setNewKeywords] = useState("");
   const [newMatchType, setNewMatchType] = useState<"contains" | "exact" | "starts_with">("contains");
   const [expandedStep, setExpandedStep] = useState<number | null>(null);
   const [addingStep, setAddingStep] = useState(false);
+  const [wfSearch, setWfSearch] = useState("");
+  const [creatingFromTemplate, setCreatingFromTemplate] = useState(false);
 
   // ---- حالة المنتجات ----
   const [showProductForm, setShowProductForm] = useState(false);
@@ -124,6 +129,25 @@ export default function WorkflowBuilder() {
   const sortedSteps = useMemo(() => {
     return [...(selected?.steps || [])].sort((a: any, b: any) => (a.stepOrder ?? 0) - (b.stepOrder ?? 0));
   }, [selected]);
+
+  const filteredWorkflows = useMemo(() => {
+    const q = wfSearch.trim().toLowerCase();
+    if (!q) return workflows;
+    return workflows.filter((wf: any) => {
+      const name = String(wf.name || "").toLowerCase();
+      let keywords = "";
+      try {
+        const c = JSON.parse(wf.triggerConfig || "{}");
+        keywords = (Array.isArray(c.keywords) ? c.keywords : []).join(" ").toLowerCase();
+      } catch { /* ignore */ }
+      return name.includes(q) || keywords.includes(q);
+    });
+  }, [workflows, wfSearch]);
+
+  const liveSessionCount = useMemo(
+    () => sessions.filter((s: any) => ["active", "waiting_reply", "waiting_approval"].includes(s.status)).length,
+    [sessions]
+  );
 
   // Normalize legacy 0-based stepOrder → 1-based when opening a workflow
   useEffect(() => {
@@ -166,6 +190,7 @@ export default function WorkflowBuilder() {
     }, {
       onSuccess: (data: any) => {
         setCreating(false);
+        setCreateMode("templates");
         setNewName("");
         setNewKeywords("");
         setNewMatchType("contains");
@@ -177,6 +202,38 @@ export default function WorkflowBuilder() {
       }
     });
   }, [newName, newKeywords, newMatchType, wfMut.create, toast]);
+
+  const createFromTemplate = useCallback((tpl: WorkflowTemplate) => {
+    setCreatingFromTemplate(true);
+    wfMut.create.mutate({
+      name: tpl.name,
+      description: tpl.description,
+      trigger: "keyword",
+      triggerConfig: JSON.stringify({ keywords: tpl.keywords, matchType: tpl.matchType }),
+      steps: tpl.steps.map((s) => ({
+        stepOrder: s.stepOrder,
+        type: s.type,
+        label: s.label,
+        config: s.config,
+        enabled: true,
+      })),
+    }, {
+      onSuccess: (data: any) => {
+        setCreating(false);
+        setCreateMode("templates");
+        setCreatingFromTemplate(false);
+        if (data?.id) setSelectedId(data.id);
+        toast({
+          title: `تم إنشاء «${tpl.name}»`,
+          description: "راجع الخطوات ثم فعّل العملية. العميل يقدر يكتب «إلغاء» للخروج.",
+        });
+      },
+      onError: (e: any) => {
+        setCreatingFromTemplate(false);
+        toast({ title: "فشل إنشاء القالب", description: e.message, variant: "destructive" });
+      },
+    });
+  }, [wfMut.create, toast]);
 
   const deleteWorkflow = useCallback((id: number) => {
     wfMut.remove.mutate(id, {
@@ -333,37 +390,95 @@ export default function WorkflowBuilder() {
       {/* ======== القائمة الجانبية ======== */}
       <div className="lg:col-span-4 xl:col-span-3 space-y-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-base font-bold text-white">العمليات</h3>
-          <button onClick={() => { setCreating(true); setNewName(""); setNewKeywords(""); }} className="flex items-center gap-1 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-medium transition-colors">
+          <div>
+            <h3 className="text-base font-bold text-white">العمليات</h3>
+            <p className="text-[10px] text-gray-500 mt-0.5">{workflows.length} عملية · {liveSessionCount} جلسة حية</p>
+          </div>
+          <button onClick={() => { setCreating(true); setCreateMode("templates"); setNewName(""); setNewKeywords(""); }} className="flex items-center gap-1 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-medium transition-colors">
             <Plus className="w-3.5 h-3.5" /> جديد
           </button>
         </div>
 
-        {/* نموذج إنشاء سريع */}
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-gray-500" />
+          <input
+            value={wfSearch}
+            onChange={e => setWfSearch(e.target.value)}
+            className={`${INPUT} pr-9`}
+            placeholder="بحث بالاسم أو الكلمة المفتاحية..."
+          />
+        </div>
+
+        {/* نموذج إنشاء: قوالب أو فارغ */}
         <AnimatePresence>
           {creating && (
             <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
               <div className="bg-gray-800/60 rounded-xl border border-blue-500/30 p-4 space-y-3">
-                <input value={newName} onChange={e => setNewName(e.target.value)} className={INPUT} placeholder="اسم العملية — مثال: طلب أداة" autoFocus />
-                <div>
-                  <input value={newKeywords} onChange={e => setNewKeywords(e.target.value)} className={INPUT} placeholder="الكلمة المفتاحية — مثال: طلب, أداة" />
-                  <p className="text-[10px] text-gray-500 mt-1">عند إرسال هذه الكلمة تبدأ العملية تلقائياً — افصل بفاصلة لأكثر من كلمة</p>
-                </div>
-                <div>
-                  <label className={LABEL}>نوع المطابقة</label>
-                  <select value={newMatchType} onChange={e => setNewMatchType(e.target.value as any)} className={INPUT}>
-                    <option value="contains">يحتوي</option>
-                    <option value="exact">مطابقة تامة</option>
-                    <option value="starts_with">يبدأ بـ</option>
-                  </select>
-                </div>
-                <div className="flex gap-2">
-                  <button onClick={createWorkflow} disabled={!newName.trim() || wfMut.create.isPending} className={`flex-1 ${BTN_PRIMARY}`}>
-                    {wfMut.create.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                    إنشاء
+                <div className="flex gap-1 bg-gray-900/50 rounded-lg p-1">
+                  <button
+                    onClick={() => setCreateMode("templates")}
+                    className={`flex-1 flex items-center justify-center gap-1 py-1.5 rounded-md text-[11px] font-medium transition-colors ${createMode === "templates" ? "bg-blue-600 text-white" : "text-gray-400 hover:text-white"}`}
+                  >
+                    <Sparkles className="w-3 h-3" /> قالب جاهز
                   </button>
-                  <button onClick={() => setCreating(false)} className={BTN_GHOST}>إلغاء</button>
+                  <button
+                    onClick={() => setCreateMode("blank")}
+                    className={`flex-1 flex items-center justify-center gap-1 py-1.5 rounded-md text-[11px] font-medium transition-colors ${createMode === "blank" ? "bg-blue-600 text-white" : "text-gray-400 hover:text-white"}`}
+                  >
+                    <Plus className="w-3 h-3" /> من الصفر
+                  </button>
                 </div>
+
+                {createMode === "templates" ? (
+                  <div className="space-y-2 max-h-80 overflow-y-auto">
+                    <p className="text-[11px] text-gray-400">اختر قالب — ينبني المسار كامل بضغطة:</p>
+                    {WORKFLOW_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        disabled={creatingFromTemplate || wfMut.create.isPending}
+                        onClick={() => createFromTemplate(tpl)}
+                        className="w-full text-right p-3 rounded-xl border border-gray-700/50 bg-gray-900/40 hover:border-blue-500/40 hover:bg-blue-500/5 transition-all disabled:opacity-50"
+                      >
+                        <div className="flex items-start gap-2">
+                          <span className="text-lg leading-none">{tpl.icon}</span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-semibold text-white">{tpl.name}</p>
+                            <p className="text-[11px] text-gray-400 mt-0.5 leading-relaxed">{tpl.description}</p>
+                            <p className="text-[10px] text-blue-300/80 mt-1.5">كلمات: {tpl.keywords.join("، ")} · {tpl.steps.length} خطوة</p>
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                    {(creatingFromTemplate || wfMut.create.isPending) && (
+                      <div className="flex items-center justify-center gap-2 text-xs text-blue-300 py-2">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> جاري إنشاء العملية...
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <input value={newName} onChange={e => setNewName(e.target.value)} className={INPUT} placeholder="اسم العملية — مثال: طلب أداة" autoFocus />
+                    <div>
+                      <input value={newKeywords} onChange={e => setNewKeywords(e.target.value)} className={INPUT} placeholder="الكلمة المفتاحية — مثال: طلب, أداة" />
+                      <p className="text-[10px] text-gray-500 mt-1">عند إرسال هذه الكلمة تبدأ العملية تلقائياً — افصل بفاصلة لأكثر من كلمة</p>
+                    </div>
+                    <div>
+                      <label className={LABEL}>نوع المطابقة</label>
+                      <select value={newMatchType} onChange={e => setNewMatchType(e.target.value as any)} className={INPUT}>
+                        <option value="contains">يحتوي</option>
+                        <option value="exact">مطابقة تامة</option>
+                        <option value="starts_with">يبدأ بـ</option>
+                      </select>
+                    </div>
+                    <div className="flex gap-2">
+                      <button onClick={createWorkflow} disabled={!newName.trim() || wfMut.create.isPending} className={`flex-1 ${BTN_PRIMARY}`}>
+                        {wfMut.create.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                        إنشاء
+                      </button>
+                    </div>
+                  </>
+                )}
+                <button onClick={() => setCreating(false)} className={`${BTN_GHOST} w-full text-center`}>إغلاق</button>
               </div>
             </motion.div>
           )}
@@ -374,13 +489,18 @@ export default function WorkflowBuilder() {
           <div className="flex justify-center py-10"><Loader2 className="w-5 h-5 animate-spin text-blue-400" /></div>
         ) : workflows.length === 0 && !creating ? (
           <div className="text-center py-10 text-gray-500">
-            <Workflow className="w-10 h-10 mx-auto mb-2 opacity-30" />
-            <p className="text-sm">لا توجد عمليات</p>
-            <p className="text-xs mt-1">أنشئ عملية جديدة للبدء</p>
+            <Sparkles className="w-10 h-10 mx-auto mb-2 opacity-30" />
+            <p className="text-sm">لا توجد عمليات بعد</p>
+            <p className="text-xs mt-1 mb-3">ابدأ بقالب جاهز خلال ثوانٍ</p>
+            <button onClick={() => { setCreating(true); setCreateMode("templates"); }} className={BTN_PRIMARY}>
+              <Sparkles className="w-4 h-4" /> اختر قالب
+            </button>
           </div>
+        ) : filteredWorkflows.length === 0 ? (
+          <div className="text-center py-8 text-gray-500 text-sm">لا نتائج لـ «{wfSearch}»</div>
         ) : (
           <div className="space-y-1.5">
-            {workflows.map((wf: any) => {
+            {filteredWorkflows.map((wf: any) => {
               const isActive = selectedId === wf.id;
               return (
                 <div
@@ -506,6 +626,34 @@ export default function WorkflowBuilder() {
               </div>
             )}
 
+            {/* ---- مسار العميل المختصر ---- */}
+            {sortedSteps.length > 0 && (
+              <div className="bg-gradient-to-l from-blue-500/10 to-teal-500/5 rounded-2xl border border-blue-500/20 p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <h4 className="text-xs font-bold text-blue-200 flex items-center gap-1.5">
+                    <ArrowRight className="w-3.5 h-3.5" /> مسار العميل
+                  </h4>
+                  <span className="text-[10px] text-gray-500">الجلسة تتابع ردوده تلقائياً · «إلغاء» للخروج</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {sortedSteps.map((step: any, idx: number) => {
+                    const meta = STEPS[step.type as StepType] || STEPS.send_message;
+                    return (
+                      <div key={step.id} className="flex items-center gap-1.5">
+                        {idx > 0 && <span className="text-gray-600 text-[10px]">←</span>}
+                        <button
+                          onClick={() => setExpandedStep(step.id)}
+                          className={`px-2 py-1 rounded-lg border text-[10px] font-medium transition-colors ${meta.bg} ${meta.color} hover:opacity-90`}
+                        >
+                          {step.stepOrder ?? idx + 1}. {step.label || meta.label}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* ---- الخطوات ---- */}
             <div className="bg-gray-800/50 rounded-2xl border border-gray-700/50 p-4">
               <div className="flex items-center justify-between mb-3">
@@ -513,6 +661,7 @@ export default function WorkflowBuilder() {
                   <Layers className="w-4 h-4 text-blue-400" />
                   خطوات العملية ({sortedSteps.length})
                 </h4>
+                <span className="text-[10px] text-gray-500 hidden sm:inline">كل رد للعميل يُوجَّه لنفس الجلسة</span>
               </div>
 
               {sortedSteps.length === 0 && !addingStep ? (
@@ -794,7 +943,7 @@ export default function WorkflowBuilder() {
           </div>
           <div>
             <h1 className="text-xl font-bold text-white">بناء العمليات</h1>
-            <p className="text-xs text-gray-400">إنشاء محادثات آلية تفاعلية</p>
+            <p className="text-xs text-gray-400">قوالب جاهزة · جلسة تتبع العميل · موافقة بأزرار تيليجرام</p>
           </div>
         </div>
 
@@ -1007,8 +1156,10 @@ function StepCard({
     if (type === "goto_step") return `→ خطوة ${config.gotoStep ?? "?"}`;
     if (type === "wait_for_reply") return config.message ? config.message.substring(0, 40) : "انتظار رد";
     if (type === "set_variable") return `${config.variableName || "?"} = ${config.variableValue || config.message || "?"}`;
-    if (type === "list_products") return config.productCategory || "كل المنتجات";
+    if (type === "list_products") return config.productCategory || "كل المنتجات → السؤال التالي يلتقطها";
     if (type === "create_order") return config.message ? config.message.substring(0, 40) : "إنشاء طلب";
+    if (type === "end_flow") return config.message ? config.message.substring(0, 40) : "إنهاء الجلسة";
+    if (type === "admin_approval") return "أزرار موافقة/رفض في تيليجرام";
     return "";
   }, [type, config]);
 
@@ -1102,14 +1253,27 @@ function StepConfigFields({ type, config, upd, allSteps = [] }: {
           <div><label className={LABEL}>السؤال للعميل *</label><textarea value={config.message || ""} onChange={e => upd("message", e.target.value)} className={`${INPUT} resize-none`} rows={2} placeholder="ما هي الأداة التي تريدها؟" /></div>
           <div>
             <label className={LABEL}>احفظ الجواب في متغير *</label>
-            <input value={config.variableName || ""} onChange={e => upd("variableName", e.target.value)} className={INPUT} placeholder="مثال: product_choice" />
-            <p className="text-[10px] text-gray-500 mt-1">{"سيتم حفظ رد العميل ويمكنك استخدامه لاحقاً: {{product_choice}}"}</p>
+            <input value={config.variableName || ""} onChange={e => upd("variableName", e.target.value)} className={INPUT} placeholder="مثال: selectedProduct" />
+            <p className="text-[10px] text-gray-500 mt-1">{"يُحفظ رد العميل للاستخدام لاحقاً: {{selectedProduct}}"}</p>
           </div>
           <div>
-            <label className={LABEL}>خيارات محددة (اختياري — سطر لكل خيار)</label>
+            <label className={LABEL}>خيارات محددة (سطر لكل خيار)</label>
             <textarea value={(config.options || []).join("\n")} onChange={e => upd("options", e.target.value.split("\n").filter(Boolean))} className={`${INPUT} resize-none`} rows={3} placeholder={"أداة 1\nأداة 2\nأداة 3"} />
-            <p className="text-[10px] text-gray-500 mt-1">إذا حددت خيارات، العميل سيختار رقم فقط</p>
+            <p className="text-[10px] text-teal-400/80 mt-1">اتركها فارغة بعد «عرض المنتجات» — القائمة تُربط تلقائياً. العميل يرد برقم أو نص، و«إلغاء» يوقف الجلسة.</p>
           </div>
+          <div>
+            <label className={LABEL}>رسالة عند اختيار خاطئ</label>
+            <input value={config.invalidMessage || ""} onChange={e => upd("invalidMessage", e.target.value)} className={INPUT} placeholder="اختيار غير صحيح — أرسل رقم من القائمة" />
+          </div>
+        </div>
+      );
+
+    case "end_flow":
+      return (
+        <div>
+          <label className={LABEL}>رسالة الختام (اختياري)</label>
+          <textarea value={config.message || ""} onChange={e => upd("message", e.target.value)} className={`${INPUT} resize-none`} rows={2} placeholder="شكراً لك! انتهت العملية." />
+          <p className="text-[10px] text-gray-500 mt-1">تُغلق جلسة العميل فوراً بعد هذه الرسالة — مفيدة بعد فرع الموافقة/الرفض</p>
         </div>
       );
 
@@ -1130,6 +1294,9 @@ function StepConfigFields({ type, config, upd, allSteps = [] }: {
     case "list_products":
       return (
         <div className="space-y-2">
+          <div className="rounded-lg bg-sky-500/10 border border-sky-500/20 px-3 py-2 text-[11px] text-sky-200">
+            بعد هذه الخطوة ضع «اسأل العميل» بمتغير <code className="text-white">selectedProduct</code> بدون خيارات — القائمة تُمرَّر تلقائياً ويُحفظ السعر إن وُجد.
+          </div>
           <div>
             <label className={LABEL}>رسالة ترحيبية</label>
             <input value={config.message || ""} onChange={e => upd("message", e.target.value)} className={INPUT} placeholder="📋 المنتجات المتاحة:" />
@@ -1163,13 +1330,18 @@ function StepConfigFields({ type, config, upd, allSteps = [] }: {
             <label className={LABEL}>نوع المقارنة</label>
             <select value={config.conditionOperator || "equals"} onChange={e => upd("conditionOperator", e.target.value)} className={INPUT}>
               <option value="equals">يساوي</option>
+              <option value="not_equals">لا يساوي</option>
               <option value="contains">يحتوي</option>
               <option value="gt">أكبر من</option>
               <option value="lt">أصغر من</option>
               <option value="exists">موجود (أي قيمة)</option>
             </select>
           </div>
-          <div><label className={LABEL}>القيمة</label><input value={config.conditionValue || ""} onChange={e => upd("conditionValue", e.target.value)} className={INPUT} placeholder="نعم" /></div>
+          <div>
+            <label className={LABEL}>القيمة</label>
+            <input value={config.conditionValue || ""} onChange={e => upd("conditionValue", e.target.value)} className={INPUT} placeholder="approve" />
+            <p className="text-[10px] text-gray-500 mt-1">بعد موافقة المدير استخدم المتغير <code className="text-violet-300">_approvalResult</code> والقيمة <code className="text-green-300">approve</code> أو <code className="text-red-300">reject</code></p>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <StepGotoSelect label="إذا صحيح ←" value={config.trueGotoStep} onChange={v => upd("trueGotoStep", v)} allSteps={allSteps} />
             <StepGotoSelect label="إذا خطأ ←" value={config.falseGotoStep} onChange={v => upd("falseGotoStep", v)} allSteps={allSteps} />
@@ -1195,8 +1367,12 @@ function StepConfigFields({ type, config, upd, allSteps = [] }: {
     case "admin_approval":
       return (
         <div className="space-y-2">
+          <div className="rounded-lg bg-orange-500/10 border border-orange-500/20 px-3 py-2 text-[11px] text-orange-200">
+            يصل المدير إشعار في تيليجرام مع زرّي <strong>موافقة</strong> و<strong>رفض</strong> — بعد الضغط يكمل المسار ويُبلَّغ العميل تلقائياً.
+          </div>
           <div><label className={LABEL}>رسالة للمدير (تيليجرام)</label><textarea value={config.approvalMessage || ""} onChange={e => upd("approvalMessage", e.target.value)} className={`${INPUT} resize-none`} rows={2} placeholder={"طلب جديد من {{_name}} ({{_phone}})"} /></div>
           <div><label className={LABEL}>رسالة للعميل أثناء الانتظار</label><input value={config.message || ""} onChange={e => upd("message", e.target.value)} className={INPUT} placeholder="تم رفع طلبك وهو قيد المراجعة" /></div>
+          <p className="text-[10px] text-gray-500">بعدها أضف شرط على المتغير <code className="text-violet-300">_approvalResult</code> (= approve أو reject) ثم خطوتي إنهاء.</p>
         </div>
       );
 

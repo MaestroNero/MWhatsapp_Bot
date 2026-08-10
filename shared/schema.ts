@@ -453,7 +453,7 @@ export const workflowSteps = mysqlTable("workflow_steps", {
   type: varchar("type", { length: 40 }).notNull(),
   // Types: send_message, send_image, wait_for_reply, condition, collect_input,
   //        admin_approval, send_payment, set_variable, delay, telegram_alert,
-  //        api_call, goto_step
+  //        api_call, goto_step, list_products, create_order, end_flow
   label: varchar("label", { length: 150 }),
   config: text("config"), // JSON with step-specific configuration
   enabled: boolean("enabled").notNull().default(true),
