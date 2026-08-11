@@ -57,6 +57,11 @@ export class DatabaseStorage {
     return user;
   }
 
+  async getUserByEmail(email: string) {
+    const [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase()));
+    return user;
+  }
+
   async createUser(data: InsertUser) {
     const hashed = hashPassword(data.password);
     const result = await db.insert(users).values({ ...data, password: hashed });
@@ -1026,6 +1031,12 @@ export class DatabaseStorage {
     await this.getTelegramConfig();
     await this.getBotSettings();
     await this.seedRulesAndTemplates();
+    try {
+      const { saasService } = await import("./saas/service");
+      await saasService.ensureSeeded();
+    } catch (e) {
+      console.error("[Storage] SaaS seed skipped:", e);
+    }
   }
 
   /**

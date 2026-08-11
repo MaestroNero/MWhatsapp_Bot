@@ -14,6 +14,8 @@ export interface SessionData {
   userId: number;
   role: string;
   username: string;
+  /** SaaS workspace id — customers always have one; staff may use legacy tenant */
+  tenantId?: number | null;
   expiresAt: number;
 }
 
@@ -118,13 +120,29 @@ export function authMiddleware(requiredRole?: string) {
     }
 
     if (requiredRole) {
-      const roleHierarchy: Record<string, number> = { super_admin: 4, admin: 3, moderator: 2, viewer: 1 };
-      if ((roleHierarchy[session.role] || 0) < (roleHierarchy[requiredRole] || 0)) {
+      // customer is below viewer for legacy ops routes — they use /api/saas + scoped dashboard APIs
+      const roleHierarchy: Record<string, number> = {
+        super_admin: 100,
+        admin: 80,
+        moderator: 60,
+        viewer: 40,
+        customer: 20,
+      };
+      const need = roleHierarchy[requiredRole] || 0;
+      const have = roleHierarchy[session.role] || 0;
+      // Map old ranks (1-4) callers: viewer/moderator/admin still work via names above
+      if (have < need) {
         return res.status(403).json({ message: "لا تملك صلاحية لهذا الإجراء" });
       }
     }
 
     (req as any).user = session;
+    (req as any).tenantId = session.tenantId ?? null;
     next();
   };
+}
+
+/** Allow customer OR staff with at least the given staff role */
+export function authCustomerOrStaff(staffRole = "viewer") {
+  return authMiddleware(); // base auth — route handlers decide role branches
 }

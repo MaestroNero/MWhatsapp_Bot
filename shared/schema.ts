@@ -42,14 +42,22 @@ export const users = mysqlTable("users", {
   username: varchar("username", { length: 100 }).notNull().unique(),
   password: varchar("password", { length: 255 }).notNull(),
   displayName: varchar("display_name", { length: 100 }).notNull(),
+  email: varchar("email", { length: 150 }),
+  // Roles: super_admin | admin | moderator | viewer | customer
   role: varchar("role", { length: 30 }).notNull().default("viewer"),
+  // SaaS tenant boundary (null = platform staff without tenant / legacy)
+  tenantId: int("tenant_id"),
   isActive: boolean("is_active").notNull().default(true),
+  emailVerifiedAt: timestamp("email_verified_at"),
   lastLogin: timestamp("last_login"),
   loginAttempts: int("login_attempts").notNull().default(0),
   lockedUntil: timestamp("locked_until"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
-});
+}, (t) => [
+  index("idx_users_email").on(t.email),
+  index("idx_users_tenant").on(t.tenantId),
+]);
 
 export const auditLog = mysqlTable("audit_log", {
   id: int("id").autoincrement().primaryKey(),
@@ -84,6 +92,8 @@ export const messages = mysqlTable("messages", {
   groupName: varchar("group_name", { length: 255 }),
   direction: varchar("direction", { length: 10 }).notNull().default("inbound"),
   metadata: json("metadata"),
+  /** SaaS workspace — null = legacy/shared primary */
+  tenantId: int("tenant_id"),
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [
   index("idx_msg_phone").on(t.senderPhone),
@@ -92,6 +102,7 @@ export const messages = mysqlTable("messages", {
   index("idx_msg_platform").on(t.senderPlatform),
   index("idx_msg_conversation").on(t.conversationId),
   index("idx_msg_conversation_created").on(t.conversationId, t.createdAt),
+  index("idx_msg_tenant").on(t.tenantId),
 ]);
 
 // ========================
@@ -112,11 +123,13 @@ export const contacts = mysqlTable("contacts", {
   blockedAt: timestamp("blocked_at"),
   blockExpiresAt: timestamp("block_expires_at"),
   warnings: int("warnings").notNull().default(0),
+  tenantId: int("tenant_id"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (t) => [
   index("idx_contact_phone").on(t.phone),
   index("idx_contact_blocked").on(t.isBlocked),
+  index("idx_contact_tenant").on(t.tenantId),
 ]);
 
 // ========================
@@ -442,9 +455,12 @@ export const workflows = mysqlTable("workflows", {
   isActive: boolean("is_active").notNull().default(false),
   runCount: int("run_count").notNull().default(0),
   lastRunAt: timestamp("last_run_at"),
+  tenantId: int("tenant_id"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
-});
+}, (t) => [
+  index("idx_wf_tenant").on(t.tenantId),
+]);
 
 export const workflowSteps = mysqlTable("workflow_steps", {
   id: int("id").autoincrement().primaryKey(),
@@ -541,7 +557,9 @@ export const insertOrderSchema = createInsertSchema(orders).omit({ id: true, cre
 // ========================
 export const updateUserSchema = z.object({
   displayName: z.string().min(1).max(100).optional(),
-  role: z.enum(["super_admin", "admin", "moderator", "viewer"]).optional(),
+  email: z.string().email().max(150).nullable().optional(),
+  role: z.enum(["super_admin", "admin", "moderator", "viewer", "customer"]).optional(),
+  tenantId: z.number().int().nullable().optional(),
   isActive: z.boolean().optional(),
   password: z.string().min(6).max(255).optional(),
 }).strict();

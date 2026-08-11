@@ -27,7 +27,7 @@ interface LayoutProps {
   noPadding?: boolean;
 }
 
-const ROLE_RANK: Record<string, number> = { super_admin: 4, admin: 3, moderator: 2, viewer: 1 };
+const ROLE_RANK: Record<string, number> = { super_admin: 100, admin: 80, moderator: 60, viewer: 40, customer: 20 };
 
 function roleLabel(role: string) {
   switch (role) {
@@ -43,7 +43,7 @@ const navGroups = [
   {
     title: "الرئيسية",
     items: [
-      { href: "/", label: "لوحة التحكم", icon: LayoutDashboard, minRole: "viewer" },
+      { href: "/app", label: "لوحة التحكم", icon: LayoutDashboard, minRole: "viewer" },
       { href: "/conversations", label: "المحادثات", icon: MessageCircle, minRole: "viewer" },
       { href: "/analytics", label: "التحليلات", icon: BarChart3, minRole: "viewer" },
     ]
