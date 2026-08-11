@@ -29,6 +29,17 @@ export const saasApi = {
   markAllNotifsRead: () => req("/api/saas/notifications/read-all", { method: "POST" }),
   waStatus: () => req("/api/saas/whatsapp/status"),
   waConnect: () => req("/api/saas/whatsapp/connect", { method: "POST" }),
+  waConfig: () => req("/api/saas/whatsapp/config"),
+  saveWaConfig: (provider: "web" | "cloud", cloud?: object) =>
+    req("/api/saas/whatsapp/config", { method: "PUT", body: JSON.stringify({ provider, cloud }) }),
+  onboarding: () => req("/api/saas/onboarding"),
+  advanceOnboarding: (step: string) => req("/api/saas/onboarding", { method: "POST", body: JSON.stringify({ step }) }),
+  apiKeys: () => req("/api/saas/api-keys"),
+  createApiKey: (name: string) => req("/api/saas/api-keys", { method: "POST", body: JSON.stringify({ name }) }),
+  revokeApiKey: (id: number) => req(`/api/saas/api-keys/${id}`, { method: "DELETE" }),
+  team: () => req("/api/saas/team"),
+  inviteTeam: (email: string, role = "member") =>
+    req("/api/saas/team/invite", { method: "POST", body: JSON.stringify({ email, role }) }),
   adminOverview: () => req("/api/admin/overview"),
   adminCustomers: (search?: string) => req(`/api/admin/customers${search ? `?search=${encodeURIComponent(search)}` : ""}`),
   patchCustomer: (id: number, body: object) => req(`/api/admin/customers/${id}`, { method: "PATCH", body: JSON.stringify(body) }),

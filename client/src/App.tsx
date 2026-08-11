@@ -37,6 +37,9 @@ import {
   CustomerWhatsAppPage,
   CustomerBillingPage,
   CustomerNotificationsPage,
+  CustomerOnboardingPage,
+  CustomerApiKeysPage,
+  CustomerTeamPage,
 } from "./pages/saas/customer-dashboard";
 import {
   AdminOverviewPage,
@@ -125,6 +128,9 @@ function Router() {
       <Route path="/dashboard/whatsapp">{() => <ProtectedRoute component={CustomerWhatsAppPage} allowCustomer minRole="customer" />}</Route>
       <Route path="/dashboard/billing">{() => <ProtectedRoute component={CustomerBillingPage} allowCustomer minRole="customer" />}</Route>
       <Route path="/dashboard/notifications">{() => <ProtectedRoute component={CustomerNotificationsPage} allowCustomer minRole="customer" />}</Route>
+      <Route path="/dashboard/onboarding">{() => <ProtectedRoute component={CustomerOnboardingPage} allowCustomer minRole="customer" />}</Route>
+      <Route path="/dashboard/api-keys">{() => <ProtectedRoute component={CustomerApiKeysPage} allowCustomer minRole="customer" />}</Route>
+      <Route path="/dashboard/team">{() => <ProtectedRoute component={CustomerTeamPage} allowCustomer minRole="customer" />}</Route>
 
       {/* Super Admin */}
       <Route path="/admin">{() => <ProtectedRoute component={AdminOverviewPage} platformAdminOnly minRole="super_admin" />}</Route>

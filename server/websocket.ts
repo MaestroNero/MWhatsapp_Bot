@@ -7,7 +7,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { Server } from "http";
 import type { IncomingMessage } from "http";
 import { EventEmitter } from "events";
-import { getSession } from "./auth";
+import { getSession, getSessionAsync } from "./auth";
 
 // Global event emitter for internal communication
 export const wsEvents = new EventEmitter();
@@ -17,6 +17,7 @@ interface WSClient {
   userId?: number;
   username?: string;
   role?: string;
+  tenantId?: number | null;
   authenticated: boolean;
   isAlive: boolean;
   subscribedChannels: Set<string>;
@@ -46,7 +47,11 @@ function applySession(client: WSClient, token: string | undefined): boolean {
   client.userId = session.userId;
   client.username = session.username;
   client.role = session.role;
+  client.tenantId = session.tenantId ?? null;
   client.authenticated = true;
+  if (client.tenantId) {
+    client.subscribedChannels.add(`tenant:${client.tenantId}`);
+  }
   return true;
 }
 
@@ -128,20 +133,30 @@ class WebSocketManager {
 
     switch (message.type) {
       case "auth": {
-        // Require a real session token — never trust client-provided userId
         const token = message.data?.token as string | undefined;
-        if (!applySession(client, token)) {
-          client.authenticated = false;
-          client.userId = undefined;
-          client.username = undefined;
-          client.role = undefined;
-          this.send(client.ws, { type: "auth_error", data: { message: "جلسة غير صالحة" } });
-          break;
-        }
-        this.send(client.ws, {
-          type: "auth_success",
-          data: { authenticated: true, userId: client.userId },
-        });
+        (async () => {
+          let session = token ? getSession(token) : undefined;
+          if (!session && token) session = await getSessionAsync(token);
+          if (!session || session.expiresAt < Date.now()) {
+            client.authenticated = false;
+            client.userId = undefined;
+            client.username = undefined;
+            client.role = undefined;
+            client.tenantId = undefined;
+            this.send(client.ws, { type: "auth_error", data: { message: "جلسة غير صالحة" } });
+            return;
+          }
+          client.userId = session.userId;
+          client.username = session.username;
+          client.role = session.role;
+          client.tenantId = session.tenantId ?? null;
+          client.authenticated = true;
+          if (client.tenantId) client.subscribedChannels.add(`tenant:${client.tenantId}`);
+          this.send(client.ws, {
+            type: "auth_success",
+            data: { authenticated: true, userId: client.userId, tenantId: client.tenantId },
+          });
+        })();
         break;
       }
 
@@ -188,10 +203,11 @@ class WebSocketManager {
 
   private setupEventListeners(): void {
     wsEvents.on("message:new", (data) => {
-      this.broadcast("messages", { type: "message:new", data });
+      this.broadcast("messages", { type: "message:new", data }, data?.tenantId);
+      if (data?.tenantId) this.broadcastToTenant(data.tenantId, { type: "message:new", data });
     });
     wsEvents.on("message:status", (data) => {
-      this.broadcast("messages", { type: "message:status", data });
+      this.broadcast("messages", { type: "message:status", data }, data?.tenantId);
     });
     wsEvents.on("violation:new", (data) => {
       this.broadcast("security", { type: "violation:new", data });
@@ -216,11 +232,23 @@ class WebSocketManager {
     });
   }
 
-  /** Broadcast only to authenticated clients subscribed to the channel */
-  broadcast(channel: string, message: WSMessage): void {
+  /** Broadcast to channel; tenant-scoped events also hit tenant:N rooms */
+  broadcast(channel: string, message: WSMessage, tenantId?: number | null): void {
     this.clients.forEach((client) => {
       if (!client.authenticated) return;
-      if (client.subscribedChannels.has(channel) || client.subscribedChannels.has("global")) {
+      const tenantChannel = tenantId ? `tenant:${tenantId}` : null;
+      const match =
+        client.subscribedChannels.has(channel) ||
+        client.subscribedChannels.has("global") ||
+        (tenantChannel && client.subscribedChannels.has(tenantChannel));
+      if (match) this.send(client.ws, message);
+    });
+  }
+
+  broadcastToTenant(tenantId: number, message: WSMessage): void {
+    this.clients.forEach((client) => {
+      if (!client.authenticated) return;
+      if (client.tenantId === tenantId || client.subscribedChannels.has(`tenant:${tenantId}`)) {
         this.send(client.ws, message);
       }
     });
@@ -270,12 +298,12 @@ class WebSocketManager {
 
 export const wsManager = new WebSocketManager();
 
-export function emitNewMessage(message: any): void {
-  wsEvents.emit("message:new", message);
+export function emitNewMessage(message: any, tenantId?: number | null): void {
+  wsEvents.emit("message:new", { ...message, tenantId });
 }
 
-export function emitMessageStatus(messageId: string, status: string): void {
-  wsEvents.emit("message:status", { messageId, status });
+export function emitMessageStatus(messageId: string, status: string, tenantId?: number | null): void {
+  wsEvents.emit("message:status", { messageId, status, tenantId });
 }
 
 export function emitWhatsAppStatus(status: any): void {

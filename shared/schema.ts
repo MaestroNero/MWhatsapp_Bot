@@ -29,7 +29,7 @@
  *  22. orders               - الطلبات
  */
 
-import { mysqlTable, varchar, timestamp, boolean, int, json, text, index } from "drizzle-orm/mysql-core";
+import { mysqlTable, varchar, timestamp, boolean, int, json, text, index, uniqueIndex } from "drizzle-orm/mysql-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { sql } from "drizzle-orm";
@@ -110,7 +110,7 @@ export const messages = mysqlTable("messages", {
 // ========================
 export const contacts = mysqlTable("contacts", {
   id: int("id").autoincrement().primaryKey(),
-  phone: varchar("phone", { length: 30 }).notNull().unique(),
+  phone: varchar("phone", { length: 30 }).notNull(),
   name: varchar("name", { length: 100 }),
   platform: varchar("platform", { length: 30 }).notNull().default("whatsapp"),
   category: varchar("category", { length: 30 }).notNull().default("normal"),
@@ -127,6 +127,7 @@ export const contacts = mysqlTable("contacts", {
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (t) => [
+  uniqueIndex("uq_contact_phone_tenant").on(t.phone, t.tenantId),
   index("idx_contact_phone").on(t.phone),
   index("idx_contact_blocked").on(t.isBlocked),
   index("idx_contact_tenant").on(t.tenantId),

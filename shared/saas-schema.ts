@@ -18,6 +18,8 @@ export const tenants = mysqlTable("tenants", {
   ownerUserId: int("owner_user_id").references(() => users.id),
   status: varchar("status", { length: 30 }).notNull().default("active"), // active | suspended | deleted
   whatsappSessionPath: varchar("whatsapp_session_path", { length: 255 }),
+  /** web = whatsapp-web.js (QR) | cloud = Meta Cloud API */
+  whatsappProvider: varchar("whatsapp_provider", { length: 20 }).notNull().default("web"),
   metadata: text("metadata"), // JSON
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
@@ -174,6 +176,63 @@ export const tenantResources = mysqlTable("tenant_resources", {
   index("idx_tres_tenant").on(t.tenantId),
 ]);
 
+/** DB-backed auth sessions */
+export const authSessions = mysqlTable("auth_sessions", {
+  id: int("id").autoincrement().primaryKey(),
+  tokenHash: varchar("token_hash", { length: 128 }).notNull().unique(),
+  userId: int("user_id").notNull(),
+  role: varchar("role", { length: 30 }).notNull(),
+  username: varchar("username", { length: 100 }).notNull(),
+  tenantId: int("tenant_id"),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (t) => [
+  index("idx_sess_user").on(t.userId),
+  index("idx_sess_expires").on(t.expiresAt),
+]);
+
+/** Customer REST API keys */
+export const apiKeys = mysqlTable("api_keys", {
+  id: int("id").autoincrement().primaryKey(),
+  tenantId: int("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  userId: int("user_id").notNull().references(() => users.id),
+  name: varchar("name", { length: 100 }).notNull(),
+  keyPrefix: varchar("key_prefix", { length: 16 }).notNull(),
+  keyHash: varchar("key_hash", { length: 128 }).notNull().unique(),
+  scopes: text("scopes"),
+  lastUsedAt: timestamp("last_used_at"),
+  expiresAt: timestamp("expires_at"),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (t) => [
+  index("idx_apikey_tenant").on(t.tenantId),
+  index("idx_apikey_prefix").on(t.keyPrefix),
+]);
+
+/** Team members per workspace */
+export const tenantMembers = mysqlTable("tenant_members", {
+  id: int("id").autoincrement().primaryKey(),
+  tenantId: int("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  userId: int("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  role: varchar("role", { length: 30 }).notNull().default("member"), // owner | admin | member
+  invitedBy: int("invited_by"),
+  joinedAt: timestamp("joined_at").defaultNow(),
+}, (t) => [
+  uniqueIndex("uq_tenant_member").on(t.tenantId, t.userId),
+  index("idx_tm_tenant").on(t.tenantId),
+  index("idx_tm_user").on(t.userId),
+]);
+
+/** Onboarding wizard progress */
+export const tenantOnboarding = mysqlTable("tenant_onboarding", {
+  id: int("id").autoincrement().primaryKey(),
+  tenantId: int("tenant_id").notNull().unique().references(() => tenants.id, { onDelete: "cascade" }),
+  step: varchar("step", { length: 50 }).notNull().default("welcome"),
+  completedSteps: text("completed_steps"),
+  metadata: text("metadata"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
 // Zod
 export const registerSchema = z.object({
   username: z.string().min(3).max(100).regex(/^[a-zA-Z0-9._-]+$/, "اسم المستخدم غير صالح"),
@@ -226,6 +285,20 @@ export type Announcement = typeof announcements.$inferSelect;
 export type SystemSetting = typeof systemSettings.$inferSelect;
 export type ActivityLog = typeof activityLogs.$inferSelect;
 export type TenantResource = typeof tenantResources.$inferSelect;
+export type AuthSessionRow = typeof authSessions.$inferSelect;
+export type ApiKey = typeof apiKeys.$inferSelect;
+export type TenantMember = typeof tenantMembers.$inferSelect;
+export type TenantOnboarding = typeof tenantOnboarding.$inferSelect;
+
+export type WhatsAppProviderType = "web" | "cloud";
+
+export const whatsappCloudConfigSchema = z.object({
+  phoneNumberId: z.string().min(1),
+  accessToken: z.string().min(1),
+  verifyToken: z.string().min(1).optional(),
+  businessAccountId: z.string().optional(),
+  webhookSecret: z.string().optional(),
+}).strict();
 
 export const insertPlanSchema = createInsertSchema(plans).omit({ id: true, createdAt: true, updatedAt: true });
 export const insertTenantSchema = createInsertSchema(tenants).omit({ id: true, createdAt: true, updatedAt: true });

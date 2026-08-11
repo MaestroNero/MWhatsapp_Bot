@@ -143,6 +143,7 @@ function isNoiseChatPreview(preview: string, type?: string | null): boolean {
 }
 
 export class WhatsAppService extends EventEmitter {
+  readonly providerType = "web" as const;
   private client: any = null;
   private status: WhatsAppStatus = {
     isReady: false,
@@ -2146,8 +2147,8 @@ export class WhatsAppService extends EventEmitter {
   /**
    * Get current status
    */
-  getStatus(): WhatsAppStatus {
-    return { ...this.status };
+  getStatus(): WhatsAppStatus & { provider: "web" } {
+    return { ...this.status, provider: "web" };
   }
 
   /**

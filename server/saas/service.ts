@@ -16,6 +16,10 @@ import {
   passwordResetTokens,
   activityLogs,
   tenantResources,
+  authSessions,
+  apiKeys,
+  tenantMembers,
+  tenantOnboarding,
   LEGACY_TENANT_ID,
   DEFAULT_PLAN_LIMITS,
   type Plan,
@@ -273,6 +277,19 @@ export class SaasService {
       config: JSON.stringify({ sessionPath }),
     });
 
+    await db.insert(tenantMembers).values({
+      tenantId,
+      userId,
+      role: "owner",
+      invitedBy: userId,
+    });
+
+    await db.insert(tenantOnboarding).values({
+      tenantId,
+      step: "welcome",
+      completedSteps: JSON.stringify([]),
+    });
+
     await this.notify(userId, tenantId, "welcome", "مرحباً بك في NexusFlow", "تم إنشاء حسابك ومساحتك بنجاح. ابدأ بربط واتساب من لوحة التحكم.", "/dashboard/whatsapp");
     await this.logActivity({
       tenantId,
@@ -301,11 +318,14 @@ export class SaasService {
       expiresAt: new Date(Date.now() + 60 * 60 * 1000),
     });
     await this.notify(user.id, user.tenantId, "security", "طلب إعادة تعيين كلمة المرور", "إذا لم تطلب ذلك تجاهل الرسالة. استخدم الرابط خلال ساعة.");
-    // In production you'd email the token. We return it only when ALLOW_RETURN_RESET_TOKEN=true (dev).
+    const resetPath = `/reset-password?token=${token}`;
+    if (user.email) {
+      const { sendPasswordResetEmail } = await import("./email");
+      await sendPasswordResetEmail(user.email, resetPath);
+    }
     if (process.env.ALLOW_RETURN_RESET_TOKEN === "true") {
       return { ok: true, token };
     }
-    console.log(`[SaaS] Password reset token for user ${user.id}: ${token}`);
     return { ok: true };
   }
 
@@ -663,6 +683,118 @@ export class SaasService {
   async setTenantStatus(id: number, status: string) {
     await db.update(tenants).set({ status, updatedAt: new Date() }).where(eq(tenants.id, id));
     return this.getTenant(id);
+  }
+
+  async updateTenant(id: number, data: Partial<{ name: string; whatsappProvider: string; whatsappSessionPath: string; metadata: string }>) {
+    await db.update(tenants).set({ ...data, updatedAt: new Date() }).where(eq(tenants.id, id));
+    return this.getTenant(id);
+  }
+
+  async getTenantResource(tenantId: number, resourceType: string, resourceKey: string) {
+    const [row] = await db.select().from(tenantResources)
+      .where(and(eq(tenantResources.tenantId, tenantId), eq(tenantResources.resourceType, resourceType), eq(tenantResources.resourceKey, resourceKey)))
+      .limit(1);
+    return row;
+  }
+
+  async upsertTenantResource(tenantId: number, resourceType: string, resourceKey: string, config: unknown) {
+    const existing = await this.getTenantResource(tenantId, resourceType, resourceKey);
+    const cfg = JSON.stringify(config);
+    if (existing) {
+      await db.update(tenantResources).set({ config: cfg, status: "active", updatedAt: new Date() }).where(eq(tenantResources.id, existing.id));
+      return existing.id;
+    }
+    const r = await db.insert(tenantResources).values({ tenantId, resourceType, resourceKey, config: cfg, status: "active" });
+    return (r as any)[0]?.insertId;
+  }
+
+  // ---------- API Keys ----------
+  async listApiKeys(tenantId: number) {
+    return db.select({
+      id: apiKeys.id,
+      name: apiKeys.name,
+      keyPrefix: apiKeys.keyPrefix,
+      lastUsedAt: apiKeys.lastUsedAt,
+      expiresAt: apiKeys.expiresAt,
+      isActive: apiKeys.isActive,
+      createdAt: apiKeys.createdAt,
+    }).from(apiKeys).where(eq(apiKeys.tenantId, tenantId)).orderBy(desc(apiKeys.createdAt));
+  }
+
+  async createApiKey(tenantId: number, userId: number, name: string) {
+    const raw = `nx_${crypto.randomBytes(24).toString("hex")}`;
+    const keyHash = crypto.createHash("sha256").update(raw).digest("hex");
+    const keyPrefix = raw.slice(0, 12);
+    await db.insert(apiKeys).values({ tenantId, userId, name, keyPrefix, keyHash });
+    await this.logActivity({ tenantId, userId, category: "api", action: "create_api_key", target: name });
+    return { key: raw, prefix: keyPrefix, message: "احفظ المفتاح الآن — لن يُعرض مرة أخرى" };
+  }
+
+  async revokeApiKey(id: number, tenantId: number) {
+    await db.update(apiKeys).set({ isActive: false }).where(and(eq(apiKeys.id, id), eq(apiKeys.tenantId, tenantId)));
+  }
+
+  // ---------- Team ----------
+  async listTeamMembers(tenantId: number) {
+    const rows = await db.select().from(tenantMembers).where(eq(tenantMembers.tenantId, tenantId));
+    return Promise.all(rows.map(async (m) => {
+      const u = await storage.getUser(m.userId);
+      const { password: _, ...safe } = u || { id: m.userId, username: "?", displayName: "?" };
+      return { ...m, user: safe };
+    }));
+  }
+
+  async inviteTeamMember(tenantId: number, email: string, role: string, invitedBy: number) {
+    const existing = await this.getUserByEmail(email);
+    if (existing?.tenantId === tenantId) {
+      throw Object.assign(new Error("المستخدم عضو بالفعل"), { status: 400 });
+    }
+    const { limits } = await this.getSubscriptionWithPlan(tenantId);
+    const members = await this.listTeamMembers(tenantId);
+    const maxMembers = limits.teamMembers || DEFAULT_PLAN_LIMITS.teamMembers;
+    if (members.length >= maxMembers) {
+      throw Object.assign(new Error("وصلت لحد أعضاء الفريق في خطتك"), { status: 402 });
+    }
+    if (existing) {
+      await db.insert(tenantMembers).values({ tenantId, userId: existing.id, role, invitedBy });
+      await db.update(users).set({ tenantId, updatedAt: new Date() }).where(eq(users.id, existing.id));
+      await this.notify(existing.id, tenantId, "team", "دعوة فريق", "تمت إضافتك لمساحة عمل جديدة.", "/dashboard");
+      return { userId: existing.id, existing: true };
+    }
+    const { sendTeamInviteEmail } = await import("./email");
+    const tenant = await this.getTenant(tenantId);
+    await sendTeamInviteEmail(email, tenant?.name || "NexusFlow", `/register?invite=${tenantId}&email=${encodeURIComponent(email)}`);
+    await this.logActivity({ tenantId, userId: invitedBy, category: "team", action: "invite", target: email });
+    return { invited: true, email };
+  }
+
+  async removeTeamMember(tenantId: number, userId: number) {
+    await db.delete(tenantMembers).where(and(eq(tenantMembers.tenantId, tenantId), eq(tenantMembers.userId, userId)));
+    await db.update(users).set({ tenantId: null, updatedAt: new Date() }).where(and(eq(users.id, userId), eq(users.tenantId, tenantId)));
+  }
+
+  // ---------- Onboarding ----------
+  async getOnboarding(tenantId: number) {
+    const [row] = await db.select().from(tenantOnboarding).where(eq(tenantOnboarding.tenantId, tenantId)).limit(1);
+    if (!row) {
+      await db.insert(tenantOnboarding).values({ tenantId, step: "welcome", completedSteps: JSON.stringify([]) });
+      return { tenantId, step: "welcome", completedSteps: [] as string[] };
+    }
+    return {
+      ...row,
+      completedSteps: parseJSON<string[]>(row.completedSteps, []),
+    };
+  }
+
+  async advanceOnboarding(tenantId: number, step: string, completed?: string[]) {
+    const current = await this.getOnboarding(tenantId);
+    const steps = completed || [...current.completedSteps, step];
+    await db.update(tenantOnboarding).set({
+      step,
+      completedSteps: JSON.stringify(steps),
+      updatedAt: new Date(),
+    }).where(eq(tenantOnboarding.tenantId, tenantId));
+    return { step, completedSteps: steps };
   }
 
   async adminOverview() {

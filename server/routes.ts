@@ -190,6 +190,10 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   const { registerSaasRoutes } = await import("./routes-saas");
   registerSaasRoutes(app);
 
+  const { registerApiV1Routes, registerWhatsAppCloudWebhook } = await import("./routes-api-v1");
+  registerApiV1Routes(app);
+  registerWhatsAppCloudWebhook(app);
+
   // ======================
   // AUTH ROUTES
   // ======================

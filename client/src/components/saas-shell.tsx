@@ -3,7 +3,7 @@ import { useAuth } from "@/lib/auth";
 import { ReactNode, useState } from "react";
 import {
   LayoutDashboard, MessageSquare, Smartphone, CreditCard, Bell, Settings,
-  Users, Package, Receipt, Megaphone, Activity, LogOut, Menu, X, Shield, Sparkles,
+  Users, Package, Receipt, Megaphone, Activity, LogOut, Menu, X, Shield, Sparkles, Key,
 } from "lucide-react";
 
 type NavItem = { href: string; label: string; icon: any };
@@ -15,6 +15,9 @@ export function CustomerShell({ children }: { children: ReactNode }) {
   const nav: NavItem[] = [
     { href: "/dashboard", label: "نظرة عامة", icon: LayoutDashboard },
     { href: "/dashboard/whatsapp", label: "واتساب", icon: Smartphone },
+    { href: "/dashboard/onboarding", label: "دليل البدء", icon: Sparkles },
+    { href: "/dashboard/api-keys", label: "API", icon: Key },
+    { href: "/dashboard/team", label: "الفريق", icon: Users },
     { href: "/conversations", label: "المحادثات", icon: MessageSquare },
     { href: "/dashboard/billing", label: "الاشتراك والفوترة", icon: CreditCard },
     { href: "/dashboard/notifications", label: "الإشعارات", icon: Bell },

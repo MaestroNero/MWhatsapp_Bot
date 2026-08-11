@@ -1,72 +1,81 @@
 # NexusFlow SaaS Platform
 
-طبقة SaaS متعددة العملاء فوق محرك NexusFlow الحالي (بدون إعادة كتابة WhatsApp engine).
+طبقة SaaS متعددة العملاء فوق محرك NexusFlow — **WhatsApp Web + Cloud API** معاً.
 
 ## المسارات
 
 | المسار | الجمهور |
 |--------|---------|
 | `/` | موقع عام (Home / Pricing من DB) |
-| `/login` `/register` `/forgot-password` `/reset-password` | مصادقة |
-| `/dashboard/*` | عميل SaaS (customer) |
-| `/admin/*` | Super Admin فقط |
-| `/app` + باقي صفحات التشغيل | فريق المنصة (admin/moderator/viewer) |
+| `/login` `/register` | مصادقة |
+| `/dashboard/*` | عميل SaaS |
+| `/admin/*` | Super Admin |
+| `/app` | فريق التشغيل (legacy tenant #1) |
 
-## الأدوار
+## WhatsApp — خياران متوازيان
 
-- `super_admin` — إدارة المنصة
-- `admin` / `moderator` / `viewer` — تشغيل النظام (مساحة legacy #1)
-- `customer` — عميل له `tenantId` واشتراك وحدود
+| النوع | الوصف |
+|-------|--------|
+| **web** | `whatsapp-web.js` + QR (كما كان) |
+| **cloud** | Meta WhatsApp Cloud API + Webhook |
+
+العميل يختار من `/dashboard/whatsapp`. Webhook Cloud:
+
+```
+GET/POST /api/webhooks/whatsapp/{tenantId}
+```
+
+## REST API للعملاء (v1)
+
+مصادقة: header `X-API-Key: nx_...`
+
+| Endpoint | الوصف |
+|----------|--------|
+| `GET /api/v1/health` | فحص |
+| `GET /api/v1/usage` | الاستخدام |
+| `GET /api/v1/whatsapp/status` | حالة واتساب |
+| `POST /api/v1/whatsapp/send` | إرسال رسالة |
 
 ## قاعدة البيانات
 
-شغّل إحدى الطريقتين:
-
 ```bash
-# المفضّلة مع Drizzle
 npm run db:push
-
-# أو SQL مباشر
-mysql -u USER -p DB < migrations/001_saas_platform.sql
+# أو
+mysql … < migrations/001_saas_platform.sql
+mysql … < migrations/002_saas_enhancements.sql
 ```
 
-جداول جديدة: `tenants`, `plans`, `subscriptions`, `payments`, `usage_counters`,
-`notifications`, `announcements`, `system_settings`, `password_reset_tokens`,
-`activity_logs`, `tenant_resources`
+جداول جديدة في 002: `auth_sessions`, `api_keys`, `tenant_members`, `tenant_onboarding`
 
-أعمدة على `users`: `email`, `tenant_id`, `email_verified_at`
-
-## متغيرات بيئة إضافية
+## متغيرات بيئة
 
 ```env
-ALLOW_RETURN_RESET_TOKEN=true   # يظهر توكن إعادة التعيين في JSON (تطوير فقط)
+SESSION_SECRET=...
+DATABASE_URL=...
+SITE_URL=https://your-domain.com
+
+# Cloud API (اختياري — legacy tenant)
+WHATSAPP_PROVIDER=web|cloud
+WHATSAPP_CLOUD_PHONE_NUMBER_ID=
+WHATSAPP_CLOUD_ACCESS_TOKEN=
+WHATSAPP_CLOUD_VERIFY_TOKEN=
+
+# بريد (اختياري)
+SMTP_HOST= SMTP_PORT=587 SMTP_USER= SMTP_PASS= SMTP_FROM=
+ALLOW_RETURN_RESET_TOKEN=true   # تطوير فقط
 ```
 
-المطلوبة كما هي: `DATABASE_URL`, `SESSION_SECRET`, `WEBHOOK_SECRET`, …
+## الأمان
 
-## WhatsApp متعدد المستأجرين
-
-- المساحة `#1` (primary) تستخدم `whatsappService` الحالي ومسار `WHATSAPP_SESSION_PATH`
-- كل عميل جديد يحصل على مسار: `./data/whatsapp-sessions/tenant-{userId}`
-- السجل: `server/integrations/whatsapp-tenant.ts` فوق نفس `WhatsAppService`
-
-## المدفوعات
-
-طبقة `manual` حالياً: العميل يطلب خطة مدفوعة → دفعة `pending` → الأدمن يؤكّد من `/admin/payments`.
+- جلسات في DB (`auth_sessions`) + ملف fallback
+- WebSocket بغرف `tenant:{id}`
+- جهات اتصال: `UNIQUE(phone, tenant_id)`
+- فرض حدود الخطة قبل الإرسال/API
 
 ## أوامر
 
 ```bash
 npm run dev
-npm run build
-npm start
 npm run check
-npm run db:push
+npm run build
 ```
-
-## ملاحظات إنتاج
-
-1. عطّل `ALLOW_RETURN_RESET_TOKEN`
-2. اربط مزوّد بريد لإرسال روابط إعادة التعيين
-3. ضع reverse proxy يدعم WebSocket (`/ws`) ومهل طويلة لـ Puppeteer
-4. راقب استهلاك RAM لكل جلسة Chromium وفرض حدود الخطة

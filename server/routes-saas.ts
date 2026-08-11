@@ -11,6 +11,7 @@ import {
   forgotPasswordSchema,
   resetPasswordSchema,
   createPlanSchema,
+  whatsappCloudConfigSchema,
   LEGACY_TENANT_ID,
 } from "@shared/saas-schema";
 import {
@@ -259,7 +260,8 @@ export function registerSaasRoutes(app: Express) {
         await saasService.assertSubscriptionActive(tenantId);
       }
       const svc = await whatsappTenantRegistry.getForTenantOrLegacy(tenantId);
-      res.json({ tenantId, ...svc.getStatus() });
+      const providerType = await whatsappTenantRegistry.getProviderType(tenantId);
+      res.json({ tenantId, status: svc.getStatus(), provider: providerType });
     } catch (e) {
       safeError(res, e);
     }
@@ -291,6 +293,147 @@ export function registerSaasRoutes(app: Express) {
         ipAddress: req.ip,
       });
       res.json({ success: true, tenantId, status: svc.getStatus() });
+    } catch (e) {
+      safeError(res, e);
+    }
+  });
+
+  app.get("/api/saas/whatsapp/config", authMiddleware(), async (req, res) => {
+    try {
+      const u = sessionUser(req);
+      const tenantId = u.tenantId || resolveTenantId(req);
+      if (!tenantId) return res.status(400).json({ message: "لا توجد مساحة" });
+      const tenant = await saasService.getTenant(tenantId);
+      const cloud = await saasService.getTenantResource(tenantId, "whatsapp", "cloud_api");
+      let cloudConfig: Record<string, string> = {};
+      if (cloud?.config) {
+        try {
+          const parsed = JSON.parse(cloud.config);
+          cloudConfig = {
+            phoneNumberId: parsed.phoneNumberId || "",
+            businessAccountId: parsed.businessAccountId || "",
+            verifyToken: parsed.verifyToken ? "••••••" : "",
+            accessToken: parsed.accessToken ? "••••••" : "",
+          };
+        } catch { /* ignore */ }
+      }
+      res.json({
+        provider: tenant?.whatsappProvider || "web",
+        webhookUrl: `${process.env.SITE_URL || ""}/api/webhooks/whatsapp/${tenantId}`,
+        cloud: cloudConfig,
+      });
+    } catch (e) {
+      safeError(res, e);
+    }
+  });
+
+  app.put("/api/saas/whatsapp/config", authMiddleware(), async (req, res) => {
+    try {
+      const u = sessionUser(req);
+      const tenantId = u.tenantId || resolveTenantId(req);
+      if (!tenantId) return res.status(400).json({ message: "لا توجد مساحة" });
+      const provider = req.body.provider === "cloud" ? "cloud" : "web";
+      if (provider === "cloud") {
+        const cfg = whatsappCloudConfigSchema.parse(req.body.cloud || req.body);
+        await whatsappTenantRegistry.setProvider(tenantId, "cloud", cfg);
+        const svc = await whatsappTenantRegistry.getForTenant(tenantId);
+        await svc.initialize();
+      } else {
+        await whatsappTenantRegistry.setProvider(tenantId, "web");
+      }
+      await saasService.advanceOnboarding(tenantId, "whatsapp_configured");
+      res.json({ success: true, provider });
+    } catch (err) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      safeError(res, err);
+    }
+  });
+
+  // API Keys
+  app.get("/api/saas/api-keys", authMiddleware(), async (req, res) => {
+    try {
+      const u = sessionUser(req);
+      if (!u.tenantId) return res.json([]);
+      res.json(await saasService.listApiKeys(u.tenantId));
+    } catch (e) {
+      safeError(res, e);
+    }
+  });
+
+  app.post("/api/saas/api-keys", authMiddleware(), async (req, res) => {
+    try {
+      const u = sessionUser(req);
+      if (!u.tenantId) return res.status(400).json({ message: "لا توجد مساحة" });
+      const name = String(req.body.name || "Default").slice(0, 100);
+      res.status(201).json(await saasService.createApiKey(u.tenantId, u.userId, name));
+    } catch (e) {
+      safeError(res, e);
+    }
+  });
+
+  app.delete("/api/saas/api-keys/:id", authMiddleware(), async (req, res) => {
+    try {
+      const u = sessionUser(req);
+      if (!u.tenantId) return res.status(400).json({ message: "لا توجد مساحة" });
+      await saasService.revokeApiKey(Number(req.params.id), u.tenantId);
+      res.json({ success: true });
+    } catch (e) {
+      safeError(res, e);
+    }
+  });
+
+  // Team
+  app.get("/api/saas/team", authMiddleware(), async (req, res) => {
+    try {
+      const u = sessionUser(req);
+      if (!u.tenantId) return res.json([]);
+      res.json(await saasService.listTeamMembers(u.tenantId));
+    } catch (e) {
+      safeError(res, e);
+    }
+  });
+
+  app.post("/api/saas/team/invite", authMiddleware(), async (req, res) => {
+    try {
+      const u = sessionUser(req);
+      if (!u.tenantId) return res.status(400).json({ message: "لا توجد مساحة" });
+      const email = String(req.body.email || "").toLowerCase();
+      const role = String(req.body.role || "member");
+      if (!email.includes("@")) return res.status(400).json({ message: "بريد غير صالح" });
+      res.json(await saasService.inviteTeamMember(u.tenantId, email, role, u.userId));
+    } catch (e) {
+      safeError(res, e);
+    }
+  });
+
+  app.delete("/api/saas/team/:userId", authMiddleware(), async (req, res) => {
+    try {
+      const u = sessionUser(req);
+      if (!u.tenantId) return res.status(400).json({ message: "لا توجد مساحة" });
+      await saasService.removeTeamMember(u.tenantId, Number(req.params.userId));
+      res.json({ success: true });
+    } catch (e) {
+      safeError(res, e);
+    }
+  });
+
+  // Onboarding
+  app.get("/api/saas/onboarding", authMiddleware(), async (req, res) => {
+    try {
+      const u = sessionUser(req);
+      if (!u.tenantId) return res.json({ step: "done", completedSteps: [] });
+      res.json(await saasService.getOnboarding(u.tenantId));
+    } catch (e) {
+      safeError(res, e);
+    }
+  });
+
+  app.post("/api/saas/onboarding", authMiddleware(), async (req, res) => {
+    try {
+      const u = sessionUser(req);
+      if (!u.tenantId) return res.status(400).json({ message: "لا توجد مساحة" });
+      const step = String(req.body.step || "welcome");
+      res.json(await saasService.advanceOnboarding(u.tenantId, step, req.body.completedSteps));
     } catch (e) {
       safeError(res, e);
     }
