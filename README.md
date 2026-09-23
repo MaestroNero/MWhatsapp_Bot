@@ -2,6 +2,9 @@
 
 نظام متكامل لإدارة المحادثات والردود التلقائية عبر WhatsApp و Telegram مع ذكاء اصطناعي متقدم.
 
+> **SaaS Layer:** المنصة تدعم الآن تسجيل العملاء، الخطط، الاشتراكات، لوحة عميل `/dashboard`، ولوحة Super Admin `/admin`، مع موقع عام على `/`.  
+> التفاصيل: [`docs/SAAS.md`](./docs/SAAS.md)
+
 [![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)](https://github.com/yourusername/chat-enhance)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-brightgreen.svg)](https://nodejs.org)
 [![MySQL](https://img.shields.io/badge/mysql-%3E%3D8.0-orange.svg)](https://www.mysql.com)

@@ -57,6 +57,11 @@ export class DatabaseStorage {
     return user;
   }
 
+  async getUserByEmail(email: string) {
+    const [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase()));
+    return user;
+  }
+
   async createUser(data: InsertUser) {
     const hashed = hashPassword(data.password);
     const result = await db.insert(users).values({ ...data, password: hashed });
@@ -93,10 +98,12 @@ export class DatabaseStorage {
     status?: string;
     search?: string;
     conversationId?: string;
+    tenantId?: number | null;
     limit?: number;
     offset?: number;
   }) {
     const conditions: any[] = [];
+    if (filters?.tenantId != null) conditions.push(eq(messages.tenantId, filters.tenantId));
     if (filters?.platform) conditions.push(eq(messages.senderPlatform, filters.platform));
     if (filters?.status) conditions.push(eq(messages.status, filters.status));
     if (filters?.conversationId) conditions.push(eq(messages.conversationId, filters.conversationId));
@@ -354,8 +361,9 @@ export class DatabaseStorage {
   }
 
   // --- CONTACTS ---
-  async getContacts(filters?: { search?: string; category?: string; isBlocked?: boolean }) {
+  async getContacts(filters?: { search?: string; category?: string; isBlocked?: boolean; tenantId?: number | null }) {
     const conditions: any[] = [];
+    if (filters?.tenantId != null) conditions.push(eq(contacts.tenantId, filters.tenantId));
     if (filters?.search) conditions.push(or(
       like(contacts.name, `%${filters.search}%`),
       like(contacts.phone, `%${filters.search}%`)
@@ -372,8 +380,10 @@ export class DatabaseStorage {
     return c;
   }
 
-  async getContactByPhone(phone: string) {
-    const [c] = await db.select().from(contacts).where(eq(contacts.phone, phone));
+  async getContactByPhone(phone: string, tenantId?: number | null) {
+    const conditions = [eq(contacts.phone, phone)];
+    if (tenantId != null) conditions.push(eq(contacts.tenantId, tenantId));
+    const [c] = await db.select().from(contacts).where(and(...conditions)).limit(1);
     return c;
   }
 
@@ -770,12 +780,19 @@ export class DatabaseStorage {
   // ========================
   // WORKFLOWS
   // ========================
-  async getWorkflows() {
+  async getWorkflows(tenantId?: number | null) {
+    if (tenantId != null) {
+      return db.select().from(workflows).where(eq(workflows.tenantId, tenantId)).orderBy(desc(workflows.createdAt));
+    }
     return db.select().from(workflows).orderBy(desc(workflows.createdAt));
   }
 
-  async getActiveWorkflows() {
-    return db.select().from(workflows).where(eq(workflows.isActive, true));
+  async getActiveWorkflows(tenantId?: number | null) {
+    const base = eq(workflows.isActive, true);
+    if (tenantId != null) {
+      return db.select().from(workflows).where(and(base, eq(workflows.tenantId, tenantId)));
+    }
+    return db.select().from(workflows).where(base);
   }
 
   async getWorkflow(id: number) {
@@ -1026,6 +1043,12 @@ export class DatabaseStorage {
     await this.getTelegramConfig();
     await this.getBotSettings();
     await this.seedRulesAndTemplates();
+    try {
+      const { saasService } = await import("./saas/service");
+      await saasService.ensureSeeded();
+    } catch (e) {
+      console.error("[Storage] SaaS seed skipped:", e);
+    }
   }
 
   /**

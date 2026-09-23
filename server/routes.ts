@@ -112,7 +112,13 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.use("/api", (req, res, next) => {
     if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
     // Public webhook + login are exempt (webhook uses shared secret; login has no cookie yet)
-    if (req.path.startsWith("/v1/webhooks/") || req.path === "/auth/login") return next();
+    if (
+      req.path.startsWith("/v1/webhooks/") ||
+      req.path === "/auth/login" ||
+      req.path === "/auth/register" ||
+      req.path === "/auth/forgot-password" ||
+      req.path === "/auth/reset-password"
+    ) return next();
     const hasCookie = !!req.cookies?.token;
     if (!hasCookie) return next(); // Bearer-only clients don't need Origin
     const origin = req.headers.origin || "";
@@ -180,6 +186,14 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // Seed defaults on startup
   storage.seedDefaults().catch(console.error);
 
+  // SaaS layer (public site, customer, super-admin APIs)
+  const { registerSaasRoutes } = await import("./routes-saas");
+  registerSaasRoutes(app);
+
+  const { registerApiV1Routes, registerWhatsAppCloudWebhook } = await import("./routes-api-v1");
+  registerApiV1Routes(app);
+  registerWhatsAppCloudWebhook(app);
+
   // ======================
   // AUTH ROUTES
   // ======================
@@ -205,6 +219,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         userId: user.id,
         role: user.role,
         username: user.username,
+        tenantId: (user as any).tenantId ?? null,
       });
 
       await storage.createAuditLog({
@@ -217,8 +232,10 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
       res.cookie("token", token, { httpOnly: true, maxAge: 7 * 24 * 60 * 60 * 1000, sameSite: "lax", path: "/", secure: process.env.NODE_ENV === "production" });
       const { password: _, ...safeUser } = user;
+      const homePath =
+        user.role === "super_admin" ? "/admin" : user.role === "customer" ? "/dashboard" : "/app";
       // Cookie is the sole auth transport — do not echo the session token in JSON
-      res.json({ user: safeUser });
+      res.json({ user: safeUser, homePath });
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
       return res.status(500).json({ message: "خطأ في الخادم" });
@@ -2805,6 +2822,13 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
               isThumbnail: !!(msg as any).isThumbnail,
             } : undefined,
           });
+
+          // SaaS usage meter (legacy/primary tenant by default)
+          try {
+            const { saasService } = await import("./saas/service");
+            const { LEGACY_TENANT_ID } = await import("@shared/saas-schema");
+            await saasService.incrementUsage(LEGACY_TENANT_ID, "messages", 1);
+          } catch { /* non-blocking */ }
           
           // Emit real-time event to all connected clients
           emitNewMessage({
