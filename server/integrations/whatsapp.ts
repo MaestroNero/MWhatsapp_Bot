@@ -39,6 +39,7 @@ export interface WhatsAppMessage {
   mediaPath?: string;
   fromMe?: boolean;
   conversationId?: string;
+  isThumbnail?: boolean;
 }
 
 export interface WhatsAppChatListItem {

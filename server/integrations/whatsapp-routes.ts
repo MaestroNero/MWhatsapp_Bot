@@ -1,3 +1,7 @@
+import { runCampaign } from "../campaign-runner";
+import { z } from "zod";
+import { createCampaign, saveCampaign, listCampaigns, recordCampaignDelivery } from "../campaign-store";
+import { campaignCounts, campaignOutcome, type CampaignRecipient } from "../../shared/campaigns";
 /**
  * WhatsApp API Routes
  * Handles WhatsApp connection, QR code, and messaging
@@ -459,119 +463,67 @@ router.get("/groups", requireRole("moderator"), async (req: Request, res: Respon
  * POST /api/whatsapp/broadcast
  * Send broadcast message to multiple contacts
  */
+router.get("/broadcast/active", requireRole("moderator"), async (_req, res) => {
+  if (!activeBroadcast?.id) return res.json(null);
+  const row = (await listCampaigns()).find(c => c.id === activeBroadcast?.id);
+  res.json(row ? { ...row, broadcastId: row.id, current: row.sent + row.failed, status: activeBroadcast?.paused ? "paused" : "sending" } : null);
+});
+
+router.get("/broadcast/history", requireRole("moderator"), async (_req, res) => {
+  try { res.json(await listCampaigns()); }
+  catch { res.status(500).json({ message: "تعذر تحميل سجل الحملات" }); }
+});
+
 router.post("/broadcast", requireRole("moderator"), async (req: Request, res: Response) => {
+  if (activeBroadcast) return res.status(409).json({ message: "هناك حملة قيد التنفيذ؛ انتظر اكتمالها أو أوقفها" });
+  const parsed = z.object({
+    contacts: z.array(z.string().regex(/^[+\d][\d\s-]{4,29}$|^\d+(?:-\d+)?@g\.us$/)).min(1).max(5000),
+    message: z.string().trim().min(1).max(10000),
+    mediaUrl: z.string().url().refine(v => /^https?:\/\//.test(v)).optional(),
+    delayBetweenMessages: z.number().int().min(500).max(60000).default(3000),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ message: "تحقق من المستلمين والرسالة والرابط والفاصل الزمني" });
+  if (!whatsappService.getStatus().isReady) return res.status(409).json({ message: "واتساب غير متصل" });
+  const control = { aborted: false, paused: false, id: "" };
+  activeBroadcast = control;
+  const { message, mediaUrl, delayBetweenMessages: delay } = parsed.data;
+  const recipients: CampaignRecipient[] = Array.from(new Set(parsed.data.contacts)).map(phone => ({ phone, status: "pending" }));
+  const results = { total: recipients.length, sent: 0, failed: 0, errors: [] as string[] };
+  const emit = (status: string, recipient?: CampaignRecipient) => wsEvents.emit("broadcast:progress", {
+    broadcastId: control.id, status, ...campaignCounts(recipients), current: results.sent + results.failed,
+    currentContact: recipient?.phone, recipientStatus: recipient?.status, error: recipient?.error,
+  });
   try {
-    const { contacts, message, mediaUrl, delayBetweenMessages } = req.body;
-
-    if (!contacts || !Array.isArray(contacts) || !message) {
-      return res.status(400).json({ success: false, error: "Missing 'contacts' array or 'message'" });
-    }
-
-    // Use user-specified delay or default to 3 seconds
-    const delay = typeof delayBetweenMessages === "number" && delayBetweenMessages > 0
-      ? delayBetweenMessages
-      : 3000;
-
-    // Set up broadcast tracking
-    const broadcastId = `bc_${Date.now()}`;
-    activeBroadcast = { aborted: false, paused: false, id: broadcastId };
-
-    const results = {
-      total: contacts.length,
-      sent: 0,
-      failed: 0,
-      errors: [] as string[],
-    };
-
-    // Load all contacts from DB for variable substitution
     const allContacts = await storage.getContacts();
-    const contactMap = new Map<string, any>();
-    for (const c of allContacts) {
-      contactMap.set(c.phone, c);
-    }
-
-    // Emit broadcast start
-    wsEvents.emit("broadcast:progress", {
-      broadcastId,
-      status: "started",
-      total: contacts.length,
-      sent: 0,
-      failed: 0,
-      current: 0,
+    const contactMap = new Map(allContacts.map(c => [c.phone, c]));
+    recipients.forEach(r => { r.name = contactMap.get(r.phone)?.name || undefined; });
+    control.id = await createCampaign(message, recipients, mediaUrl, (req as any).user?.userId);
+    emit("started");
+    await runCampaign({ recipients, control, delay,
+      send: async recipient => {
+        if (contactMap.get(recipient.phone)?.isBlocked) throw new Error("جهة الاتصال محظورة");
+        await whatsappService.sendMessage({ to: recipient.phone, mediaUrl,
+          message: message.replace(/\{\{name\}\}/g, recipient.name || recipient.phone).replace(/\{\{phone\}\}/g, recipient.phone) });
+      },
+      persist: async recipient => {
+        results.sent = campaignCounts(recipients).sent;
+        results.failed = campaignCounts(recipients).failed;
+        if (recipient.error) results.errors.push(`${recipient.phone}: ${recipient.error}`);
+        await saveCampaign(control.id, recipients, "sending");
+        if (recipient.status === "sent") await recordCampaignDelivery(control.id, recipient, message, mediaUrl).catch(error => console.error("Campaign message log failed:", error.message));
+        emit("sending", recipient);
+      },
     });
-
-    for (let i = 0; i < contacts.length; i++) {
-      const contact = contacts[i];
-
-      // Check if broadcast was aborted
-      if (activeBroadcast?.aborted) {
-        wsEvents.emit("broadcast:progress", {
-          broadcastId,
-          status: "aborted",
-          total: contacts.length,
-          sent: results.sent,
-          failed: results.failed,
-          current: i,
-        });
-        break;
-      }
-
-      // Wait while paused
-      while (activeBroadcast?.paused && !activeBroadcast?.aborted) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-      }
-      if (activeBroadcast?.aborted) break;
-
-      try {
-        // Variable substitution
-        const contactInfo = contactMap.get(contact);
-        let personalizedMessage = message
-          .replace(/\{\{name\}\}/g, contactInfo?.name || contact)
-          .replace(/\{\{phone\}\}/g, contact);
-
-        await whatsappService.sendMessage({
-          to: contact,
-          message: personalizedMessage,
-          mediaUrl,
-        });
-        results.sent++;
-      } catch (error: any) {
-        results.failed++;
-        results.errors.push(`${contact}: ${error.message}`);
-      }
-
-      // Emit progress
-      wsEvents.emit("broadcast:progress", {
-        broadcastId,
-        status: "sending",
-        total: contacts.length,
-        sent: results.sent,
-        failed: results.failed,
-        current: i + 1,
-        currentContact: contact,
-      });
-
-      // Add user-specified delay between messages
-      if (i < contacts.length - 1 && !activeBroadcast?.aborted) {
-        await new Promise((resolve) => setTimeout(resolve, delay));
-      }
-    }
-
-    // Emit completion
-    wsEvents.emit("broadcast:progress", {
-      broadcastId,
-      status: activeBroadcast?.aborted ? "aborted" : "completed",
-      total: contacts.length,
-      sent: results.sent,
-      failed: results.failed,
-      current: contacts.length,
-    });
-
-    activeBroadcast = null;
-    res.json({ success: true, results, broadcastId });
+    const status = campaignOutcome(recipients, control.aborted);
+    await saveCampaign(control.id, recipients, status);
+    emit(status);
+    res.json({ success: true, results, recipients, status, broadcastId: control.id });
   } catch (error: any) {
-    activeBroadcast = null;
-    res.status(500).json({ success: false, error: error.message });
+    if (control.id) await saveCampaign(control.id, recipients, "interrupted").catch(() => {});
+    emit("interrupted");
+    res.status(500).json({ message: error.message });
+  } finally {
+    if (activeBroadcast === control) activeBroadcast = null;
   }
 });
 
@@ -580,12 +532,12 @@ router.post("/broadcast", requireRole("moderator"), async (req: Request, res: Re
  * Pause active broadcast
  */
 router.post("/broadcast/pause", requireRole("moderator"), (req: Request, res: Response) => {
-  if (activeBroadcast) {
+  if (activeBroadcast && req.body.broadcastId === activeBroadcast.id) {
     activeBroadcast.paused = true;
     wsEvents.emit("broadcast:progress", { broadcastId: activeBroadcast.id, status: "paused" });
     res.json({ success: true, message: "Broadcast paused" });
   } else {
-    res.json({ success: false, message: "No active broadcast" });
+    res.status(409).json({ success: false, message: "الحملة المطلوبة ليست نشطة" });
   }
 });
 
@@ -594,12 +546,12 @@ router.post("/broadcast/pause", requireRole("moderator"), (req: Request, res: Re
  * Resume paused broadcast
  */
 router.post("/broadcast/resume", requireRole("moderator"), (req: Request, res: Response) => {
-  if (activeBroadcast) {
+  if (activeBroadcast && req.body.broadcastId === activeBroadcast.id) {
     activeBroadcast.paused = false;
     wsEvents.emit("broadcast:progress", { broadcastId: activeBroadcast.id, status: "resumed" });
     res.json({ success: true, message: "Broadcast resumed" });
   } else {
-    res.json({ success: false, message: "No active broadcast" });
+    res.status(409).json({ success: false, message: "الحملة المطلوبة ليست نشطة" });
   }
 });
 
@@ -608,12 +560,12 @@ router.post("/broadcast/resume", requireRole("moderator"), (req: Request, res: R
  * Abort active broadcast
  */
 router.post("/broadcast/abort", requireRole("moderator"), (req: Request, res: Response) => {
-  if (activeBroadcast) {
+  if (activeBroadcast && req.body.broadcastId === activeBroadcast.id) {
     activeBroadcast.aborted = true;
     activeBroadcast.paused = false;
     res.json({ success: true, message: "Broadcast abort requested" });
   } else {
-    res.json({ success: false, message: "No active broadcast" });
+    res.status(409).json({ success: false, message: "الحملة المطلوبة ليست نشطة" });
   }
 });
 

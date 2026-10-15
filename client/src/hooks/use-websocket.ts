@@ -3,6 +3,7 @@
  * Handles live message updates, notifications, and query cache invalidation
  */
 
+import { isInboxKey } from "./use-channels";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useToast } from "./use-toast";
 import { useQueryClient, QueryClient } from "@tanstack/react-query";
@@ -219,6 +220,7 @@ export function useRealtimeSync() {
           queryClient.invalidateQueries({ queryKey: ["rules"] });
           queryClient.invalidateQueries({ queryKey: ["queue-jobs"] });
           queryClient.invalidateQueries({ queryKey: ["queue-stats"] });
+          queryClient.invalidateQueries({ predicate: (q) => isInboxKey(q.queryKey[0]) });
           
           // Show notification for new incoming messages
           if (msg.data?.senderName && msg.data?.direction !== "outbound") {
@@ -291,6 +293,7 @@ export function useRealtimeSync() {
             queryClient.invalidateQueries({ queryKey: [msg.data.entity] });
           }
           // Always refresh contacts and messages as they affect multiple views
+          queryClient.invalidateQueries({ predicate: (q) => isInboxKey(q.queryKey[0]) });
           queryClient.invalidateQueries({ queryKey: ["contacts"] });
           queryClient.invalidateQueries({ queryKey: ["messages"] });
           queryClient.invalidateQueries({ queryKey: ["message-stats"] });

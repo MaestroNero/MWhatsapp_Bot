@@ -1,9 +1,13 @@
+import { useQuery } from "@tanstack/react-query";
+import { apiRequest } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import type { CampaignRecipient } from "@shared/campaigns";
 /**
  * Broadcast Page - Enhanced Wizard Stepper UI
  * صفحة الرسائل الجماعية - واجهة خطوات محسّنة
  */
 
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
 import { Layout } from "@/components/layout";
 import { useContacts } from "@/hooks/use-api";
 import { useWebSocket } from "@/hooks/use-websocket";
@@ -28,12 +32,13 @@ interface BroadcastResult {
 
 interface BroadcastProgress {
   broadcastId: string;
-  status: "started" | "sending" | "paused" | "resumed" | "aborted" | "completed";
+  status: "started" | "sending" | "paused" | "resumed" | "aborted" | "completed" | "partial" | "failed" | "interrupted";
   total: number;
   sent: number;
   failed: number;
   current: number;
   currentContact?: string;
+  recipientStatus?: "sent" | "failed";
 }
 
 interface SavedTemplate {
@@ -51,7 +56,9 @@ interface BroadcastHistoryItem {
   totalContacts: number;
   sent: number;
   failed: number;
-  status: "completed" | "aborted";
+  status: string;
+  recipients?: CampaignRecipient[];
+  mediaUrl?: string;
 }
 
 // ─── Helpers ───
@@ -96,9 +103,7 @@ function loadHistory(): BroadcastHistoryItem[] {
   catch { return []; }
 }
 
-function saveHistoryStorage(history: BroadcastHistoryItem[]) {
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, 50)));
-}
+
 
 // ─── Variables ───
 const VARIABLES = [
@@ -107,6 +112,10 @@ const VARIABLES = [
 ];
 
 export default function BroadcastPage() {
+  const { toast } = useToast();
+  const alert = (description: string) => toast({ title: "الإرسال الجماعي", description });
+  const [legacyHistory] = useState<BroadcastHistoryItem[]>(loadHistory);
+  const [controlPending, setControlPending] = useState(false);
   const { data: contacts = [] } = useContacts();
 
   // ─── Wizard state ───
@@ -144,34 +153,29 @@ export default function BroadcastPage() {
   const [showSaveDialog, setShowSaveDialog] = useState(false);
 
   // ─── History ───
-  const [history, setHistory] = useState<BroadcastHistoryItem[]>(loadHistory);
+  const { data: history = [], refetch: refreshHistory, isError: historyError, isLoading: historyLoading } = useQuery<BroadcastHistoryItem[]>({ queryKey: ["/api/whatsapp/broadcast/history"], refetchInterval: 15000 });
+
+  const requestPending = useRef(false);
+  const activeCampaign = useQuery<any>({ queryKey: ["/api/whatsapp/broadcast/active"], refetchInterval: 5000 });
+  useEffect(() => {
+    if (activeCampaign.data) {
+      setProgress(activeCampaign.data);
+      setSending(true);
+      setIsPaused(activeCampaign.data.status === "paused");
+    } else if (!activeCampaign.isLoading && !requestPending.current) setSending(false);
+  }, [activeCampaign.data, activeCampaign.isLoading]);
 
   // ─── WebSocket ───
   useWebSocket({
     onMessage: (msg) => {
       if (msg.type === "broadcast:progress" && msg.data) {
         const p = msg.data as BroadcastProgress;
-        setProgress(p);
+        if (progress?.broadcastId && progress.broadcastId !== p.broadcastId && p.status !== "started") return;
+        setProgress(prev => ({ ...prev, ...p }));
         if (p.status === "paused") setIsPaused(true);
-        if (p.status === "resumed") setIsPaused(false);
-        if (p.currentContact) {
-          setContactStatus(prev => ({ ...prev, [p.currentContact!]: "sent" }));
-        }
-        if (p.status === "completed" || p.status === "aborted") {
-          setSending(false);
-          const item: BroadcastHistoryItem = {
-            id: `bh_${Date.now()}`,
-            date: new Date().toISOString(),
-            message: message.slice(0, 100),
-            totalContacts: p.total,
-            sent: p.sent,
-            failed: p.failed,
-            status: p.status as "completed" | "aborted",
-          };
-          const updated = [item, ...history];
-          setHistory(updated);
-          saveHistoryStorage(updated);
-        }
+        if (p.status === "resumed" || p.status === "started") setIsPaused(false);
+        if (p.currentContact && p.recipientStatus) setContactStatus(prev => ({ ...prev, [p.currentContact!]: p.recipientStatus! }));
+        if (["completed", "aborted", "partial", "failed", "interrupted"].includes(p.status)) { void refreshHistory(); void activeCampaign.refetch(); if (!requestPending.current) setSending(false); }
       }
     },
   });
@@ -250,16 +254,25 @@ export default function BroadcastPage() {
 
   function loadTemplate(tpl: SavedTemplate) {
     setMessage(tpl.message);
-    if (tpl.mediaUrl) { setMediaUrl(tpl.mediaUrl); setShowMediaInput(true); }
+    setMediaUrl(tpl.mediaUrl || ""); setShowMediaInput(!!tpl.mediaUrl);
     setShowTemplates(false);
   }
 
-  async function pauseBroadcast() { await fetch("/api/whatsapp/broadcast/pause", { method: "POST", credentials: "include" }); }
-  async function resumeBroadcast() { await fetch("/api/whatsapp/broadcast/resume", { method: "POST", credentials: "include" }); }
-  async function abortBroadcast() { await fetch("/api/whatsapp/broadcast/abort", { method: "POST", credentials: "include" }); }
+  async function controlBroadcast(action: string) {
+    if (controlPending || !progress?.broadcastId) return;
+    setControlPending(true);
+    try { await apiRequest("POST", `/api/whatsapp/broadcast/${action}`, { broadcastId: progress.broadcastId }); }
+    catch (error: any) { toast({ title: "تعذر تنفيذ الإجراء", description: error.message, variant: "destructive" }); }
+    finally { setControlPending(false); }
+  }
+  const pauseBroadcast = () => controlBroadcast("pause");
+  const resumeBroadcast = () => controlBroadcast("resume");
+  const abortBroadcast = () => controlBroadcast("abort");
 
   async function sendBroadcast() {
-    if (selectedContacts.length === 0 || !message.trim()) return;
+    if (requestPending.current || sending || selectedContacts.length === 0 || !message.trim()) return;
+    if (scheduled && (!scheduleTime || new Date(scheduleTime).getTime() <= Date.now())) { alert("اختر موعداً في المستقبل"); return; }
+    requestPending.current = true;
     setSending(true);
     setResult(null);
     setProgress(null);
@@ -272,12 +285,13 @@ export default function BroadcastPage() {
         const res = await fetch("/api/queue/schedule-broadcast", {
           method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
           body: JSON.stringify({
-            contactIds, content: message.trim(),
+            contactIds, content: message.trim(), mediaUrl: mediaUrl || undefined,
             scheduledAt: new Date(scheduleTime).toISOString(),
             delayBetweenMessages: delayBetweenMessages * 1000,
           }),
         });
         const data = await res.json();
+        if (!res.ok) throw new Error(data.message || data.error || "تعذر تنفيذ الطلب");
         if (data.success) {
           alert(`✅ تمت جدولة الإرسال بنجاح!\nرقم المهمة: ${data.jobId}`);
           setMessage(""); setSelectedContacts([]); setScheduled(false); setScheduleTime("");
@@ -293,33 +307,22 @@ export default function BroadcastPage() {
           }),
         });
         const data = await res.json();
+        if (!res.ok) throw new Error(data.message || data.error || "تعذر تنفيذ الطلب");
         if (data.success) {
           setResult(data.results);
-          const statusMap: Record<string, "sent" | "failed"> = {};
-          const errorPhones = new Set(data.results.errors?.map((e: string) => e.split(":")[0].trim()) || []);
-          selectedContacts.forEach(phone => { statusMap[phone] = errorPhones.has(phone) ? "failed" : "sent"; });
-          setContactStatus(statusMap);
-          const item: BroadcastHistoryItem = {
-            id: `bh_${Date.now()}`, date: new Date().toISOString(),
-            message: message.slice(0, 100), totalContacts: data.results.total,
-            sent: data.results.sent, failed: data.results.failed, status: "completed",
-          };
-          const updated = [item, ...history];
-          setHistory(updated);
-          saveHistoryStorage(updated);
+          setContactStatus(Object.fromEntries((data.recipients || []).filter((r: CampaignRecipient) => r.status !== "pending").map((r: CampaignRecipient) => [r.phone, r.status])));
+          setProgress(prev => prev ? { ...prev, status: data.status } : prev);
+          void refreshHistory();
         } else { alert("فشل الإرسال: " + data.error); }
         setSending(false);
       }
     } catch (error: any) {
       alert("خطأ: " + error.message);
       setSending(false);
-    }
+    } finally { requestPending.current = false; void activeCampaign.refetch(); }
   }
 
-  function clearHistory() {
-    setHistory([]);
-    saveHistoryStorage([]);
-  }
+  function clearHistory() { void refreshHistory(); }
 
   function getContactName(phone: string) {
     const c = contacts.find((c: any) => c.phone === phone);
@@ -370,7 +373,7 @@ export default function BroadcastPage() {
               </h2>
               {history.length > 0 && (
                 <button onClick={clearHistory} className="text-xs text-red-400 hover:text-red-300 flex items-center gap-1">
-                  <Trash2 className="w-3.5 h-3.5" /> مسح السجل
+                  <Trash2 className="w-3.5 h-3.5" /> تحديث السجل
                 </button>
               )}
             </div>
@@ -411,6 +414,8 @@ export default function BroadcastPage() {
                             {item.failed > 0 && <span className="flex items-center gap-1 text-red-400"><XCircle className="w-3.5 h-3.5" /> {item.failed} فشل</span>}
                           </div>
 
+                          <p className="text-xs text-muted-foreground mb-2">الحالة: {({ completed: "مكتملة", partial: "نجاح جزئي", failed: "فشلت", aborted: "متوقفة", interrupted: "انقطع التنفيذ", sending: "قيد الإرسال" } as Record<string, string>)[item.status] || item.status}</p>
+                          <details className="mb-3 text-xs"><summary className="cursor-pointer text-primary">تفاصيل المستلمين</summary><ul className="mt-2 max-h-48 overflow-auto space-y-2">{item.recipients?.map(r => <li key={r.phone} className="flex flex-wrap justify-between gap-2 rounded-lg bg-muted/50 p-2"><span dir="ltr">{r.phone}</span><span>{r.status === "sent" ? "تم الإرسال" : r.status === "failed" ? `فشل: ${r.error}` : "لم يُرسل"}</span></li>)}</ul></details>
                           <div className="flex items-center gap-2">
                             <div className="flex-1 h-1.5 bg-muted rounded-full overflow-hidden">
                               <div className="h-full bg-gradient-to-r from-green-500 to-emerald-400 rounded-full transition-all" style={{ width: `${successRate}%` }} />
@@ -421,7 +426,7 @@ export default function BroadcastPage() {
 
                         {item.failed > 0 && (
                           <button
-                            onClick={() => { setMessage(item.message); setActiveTab("new"); setStep(1); }}
+                            onClick={() => { setMessage(item.message); setMediaUrl(item.mediaUrl || ""); setSelectedContacts((item.recipients || []).filter(r => r.status === "failed").map(r => r.phone)); setActiveTab("new"); setStep(3); }}
                             className="p-2 text-primary hover:bg-primary/10 rounded-lg transition-colors flex-shrink-0"
                             title="إعادة الإرسال"
                           >
@@ -437,7 +442,9 @@ export default function BroadcastPage() {
           </motion.div>
         )}
 
-        {/* ═══════════════════════════════════════════ */}
+        {activeTab === "history" && legacyHistory.length > 0 && <details className="rounded-xl border bg-card p-4"><summary className="cursor-pointer text-sm">سجل قديم محفوظ على هذا الجهاز ({legacyHistory.length})</summary><ul className="mt-3 space-y-2 text-xs text-muted-foreground">{legacyHistory.map(item => <li key={item.id}>{item.message} — نجح {item.sent}، فشل {item.failed}</li>)}</ul></details>}
+        {historyError && <p role="alert" className="text-destructive">تعذر تحميل سجل الحملات. <button onClick={() => refreshHistory()}>إعادة المحاولة</button></p>}
+        {historyLoading && activeTab === "history" && <p role="status">جارٍ تحميل الحملات…</p>}
         {/* NEW BROADCAST TAB                          */}
         {/* ═══════════════════════════════════════════ */}
         {activeTab === "new" && (
@@ -458,15 +465,15 @@ export default function BroadcastPage() {
                     </div>
                     <div className="flex items-center gap-2">
                       {isPaused ? (
-                        <button onClick={resumeBroadcast} className="flex items-center gap-1 px-3 py-1.5 text-sm bg-green-500/20 text-green-400 rounded-lg hover:bg-green-500/30 transition-colors">
+                        <button disabled={controlPending} onClick={resumeBroadcast} className="flex items-center gap-1 px-3 py-1.5 text-sm bg-green-500/20 text-green-400 rounded-lg hover:bg-green-500/30 transition-colors">
                           <Play className="w-4 h-4" /> استئناف
                         </button>
                       ) : (
-                        <button onClick={pauseBroadcast} className="flex items-center gap-1 px-3 py-1.5 text-sm bg-yellow-500/20 text-yellow-400 rounded-lg hover:bg-yellow-500/30 transition-colors">
+                        <button disabled={controlPending} onClick={pauseBroadcast} className="flex items-center gap-1 px-3 py-1.5 text-sm bg-yellow-500/20 text-yellow-400 rounded-lg hover:bg-yellow-500/30 transition-colors">
                           <Pause className="w-4 h-4" /> إيقاف مؤقت
                         </button>
                       )}
-                      <button onClick={abortBroadcast} className="flex items-center gap-1 px-3 py-1.5 text-sm bg-red-500/20 text-red-400 rounded-lg hover:bg-red-500/30 transition-colors">
+                      <button disabled={controlPending} onClick={abortBroadcast} className="flex items-center gap-1 px-3 py-1.5 text-sm bg-red-500/20 text-red-400 rounded-lg hover:bg-red-500/30 transition-colors">
                         <StopCircle className="w-4 h-4" /> إلغاء
                       </button>
                     </div>
@@ -1100,7 +1107,7 @@ export default function BroadcastPage() {
                       {result.failed > 0 && (
                         <div className="mt-4 flex justify-center">
                           <button
-                            onClick={() => { setStatusFilter("not-sent"); setStep(1); }}
+                            onClick={() => { setSelectedContacts(Object.keys(contactStatus).filter(phone => contactStatus[phone] === "failed")); setStep(3); }}
                             className="flex items-center gap-2 px-4 py-2 bg-orange-500/10 text-orange-400 border border-orange-500/20 rounded-xl text-sm hover:bg-orange-500/20 transition-colors"
                           >
                             <RotateCcw className="w-4 h-4" /> إعادة الإرسال للفاشلين

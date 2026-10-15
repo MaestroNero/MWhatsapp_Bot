@@ -1,3 +1,4 @@
+import { queryClient } from "./queryClient";
 import { createContext, useContext, useState, useEffect, ReactNode } from "react";
 import { apiRequest } from "./queryClient";
 
@@ -45,11 +46,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   async function login(username: string, password: string) {
     const res = await apiRequest("POST", "/api/auth/login", { username, password });
     const data = await res.json();
+    queryClient.clear();
     setUser(data.user);
   }
 
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
+    queryClient.clear();
     setUser(null);
   }
 

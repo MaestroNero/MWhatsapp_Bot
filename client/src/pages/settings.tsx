@@ -1,3 +1,5 @@
+import { toast } from "@/hooks/use-toast";
+import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 /**
  * Settings Page — Enhanced Professional Design
  * إعدادات النظام مع تبويبات احترافية وتصميم عصري
@@ -81,30 +83,38 @@ export default function SettingsPage() {
     return { images: true, videos: true, audio: true, documents: true, maxSizeMB: 50 };
   });
 
+  useUnsavedChanges((!!aiForm && JSON.stringify(aiForm) !== JSON.stringify(aiConfig)) || (!!scheduleForm && JSON.stringify(scheduleForm) !== JSON.stringify(schedule)));
+
   useEffect(() => { if (aiConfig) setAiForm(aiConfig); }, [aiConfig]);
   useEffect(() => { if (schedule) setScheduleForm(schedule); }, [schedule]);
 
   async function saveAi() {
-    if (!aiForm) return;
+    try {
+    if (!aiForm || updateAi.isPending) return;
     setSaveStatus("saving");
     await updateAi.mutateAsync(aiForm);
     setSaveStatus("saved");
     setTimeout(() => setSaveStatus("idle"), 2000);
+    } catch (error: any) { setSaveStatus("idle"); toast({ title: "تعذر الحفظ", description: error.message, variant: "destructive" }); }
   }
 
   async function saveSchedule() {
-    if (!scheduleForm) return;
+    try {
+    if (!scheduleForm || updateSchedule.isPending) return;
     setSaveStatus("saving");
     await updateSchedule.mutateAsync(scheduleForm);
     setSaveStatus("saved");
     setTimeout(() => setSaveStatus("idle"), 2000);
+    } catch (error: any) { setSaveStatus("idle"); toast({ title: "تعذر الحفظ", description: error.message, variant: "destructive" }); }
   }
 
   async function handleCreateUser(e: React.FormEvent) {
+    try {
     e.preventDefault();
     await createUser.mutateAsync(userForm);
     setShowUserModal(false);
     setUserForm({ username: "", password: "", displayName: "", role: "viewer" });
+    } catch (error: any) { setSaveStatus("idle"); toast({ title: "تعذر الحفظ", description: error.message, variant: "destructive" }); }
   }
 
   function updateMedia(key: string, value: any) {

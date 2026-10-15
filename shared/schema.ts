@@ -738,7 +738,7 @@ export const scheduleMessageSchema = z.object({
   phone: z.string().max(30).optional(),
   groupId: z.preprocess((v) => (typeof v === "number" ? String(v) : v), z.string().max(100).optional()),
   content: z.string().min(1).max(10000),
-  scheduledAt: z.string().min(1, "وقت الإرسال مطلوب"),
+  scheduledAt: z.string().datetime({ offset: true }).refine(v => Date.parse(v) > Date.now(), "اختر وقتاً في المستقبل"),
   priority: z.preprocess((v) => (typeof v === "string" ? Number(v) : v), z.number().int().min(0).max(10).optional().default(0)),
   label: z.string().max(150).optional(),
   recurringPattern: z.enum(["none", "daily", "weekly", "monthly"]).optional(),
@@ -749,8 +749,9 @@ export const scheduleMessageSchema = z.object({
 export const scheduleBroadcastSchema = z.object({
   contactIds: z.array(z.preprocess((v) => (typeof v === "string" ? Number(v) : v), z.number().int())).optional(),
   groupIds: z.array(z.preprocess((v) => (typeof v === "number" ? String(v) : v), z.string())).optional(),
-  content: z.string().min(1).max(10000),
-  scheduledAt: z.string().min(1, "وقت الإرسال مطلوب"),
+  content: z.string().trim().min(1).max(10000),
+  mediaUrl: z.string().url().max(2048).refine(v => /^https?:\/\//.test(v), "رابط HTTP أو HTTPS مطلوب").optional(),
+  scheduledAt: z.string().datetime({ offset: true }).refine(v => Date.parse(v) > Date.now(), "اختر وقتاً في المستقبل"),
   priority: z.preprocess((v) => (typeof v === "string" ? Number(v) : v), z.number().int().min(0).max(10).optional().default(0)),
   delayBetweenMessages: z.number().int().min(500).max(60000).optional().default(3000),
   label: z.string().max(150).optional(),
@@ -760,7 +761,7 @@ export const scheduleBroadcastSchema = z.object({
 
 export const editJobSchema = z.object({
   content: z.string().min(1).max(10000).optional(),
-  scheduledAt: z.string().optional(),
+  scheduledAt: z.string().datetime({ offset: true }).refine(v => Date.parse(v) > Date.now(), "اختر وقتاً في المستقبل").optional(),
   priority: z.preprocess((v) => (typeof v === "string" ? Number(v) : v), z.number().int().min(0).max(10).optional()),
   label: z.string().max(150).optional(),
   recurringPattern: z.enum(["none", "daily", "weekly", "monthly"]).optional(),
@@ -850,3 +851,35 @@ export type WebhookRequest = {
     name: string;
   };
 };
+
+// Shared operational state, independent from WhatsApp message history.
+export const conversationState = mysqlTable("conversation_state", {
+  conversationId: varchar("conversation_id", { length: 100 }).primaryKey(),
+  status: varchar("status", { length: 20 }).notNull().default("new"),
+  assignedTo: int("assigned_to"),
+  botPaused: boolean("bot_paused").notNull().default(false),
+  pinned: boolean("pinned").notNull().default(false),
+  archived: boolean("archived").notNull().default(false),
+  notes: text("notes"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const campaigns = mysqlTable("campaigns", {
+  id: varchar("id", { length: 100 }).primaryKey(),
+  content: text("content").notNull(),
+  mediaUrl: text("media_url"),
+  status: varchar("status", { length: 30 }).notNull().default("sending"),
+  recipients: json("recipients").notNull(),
+  createdBy: int("created_by"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Per-platform connection settings (Meta page tokens, etc.). One row per platform.
+export const channelConnections = mysqlTable("channel_connections", {
+  platform: varchar("platform", { length: 30 }).primaryKey(),
+  config: json("config").notNull(),
+  isActive: boolean("is_active").notNull().default(false),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+export type ChannelConnection = typeof channelConnections.$inferSelect;

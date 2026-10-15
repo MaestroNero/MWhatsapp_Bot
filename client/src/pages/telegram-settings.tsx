@@ -1,3 +1,5 @@
+import { toast } from "@/hooks/use-toast";
+const notify = (description: string) => toast({ title: "إعدادات تليجرام", description });
 /**
  * Telegram Bot Settings Page - V2 Enhanced 🚀
  * إعدادات بوت تلجرام - النسخة المحسّنة v2
@@ -262,7 +264,7 @@ function KeywordsManager({
   const addKeyword = () => {
     if (!newKeyword.trim()) return;
     if (keywords.some(k => k.text.toLowerCase() === newKeyword.toLowerCase())) {
-      alert("هذه الكلمة موجودة مسبقاً");
+      notify("هذه الكلمة موجودة مسبقاً");
       return;
     }
     const updated = [...keywords, { id: `kw-${Date.now()}`, text: newKeyword.trim(), isActive: true }];
@@ -536,7 +538,7 @@ export default function TelegramSettings() {
     if (token && !isMasked) {
       const validation = validateBotToken(token);
       if (!validation.isValid) {
-        alert(validation.error);
+        notify(validation.error || "التوكن غير صالح");
         return;
       }
     }
@@ -550,7 +552,7 @@ export default function TelegramSettings() {
       setTimeout(() => setSaveStatus("idle"), 2000);
     } catch (error) {
       setSaveStatus("idle");
-      alert("فشل في حفظ الإعدادات");
+      notify("فشل في حفظ الإعدادات");
     }
   }
 
@@ -1212,7 +1214,7 @@ export default function TelegramSettings() {
                   onClick={() => {
                     if (form.botToken) {
                       navigator.clipboard.writeText(form.botToken);
-                      alert('تم نسخ التوكن');
+                      notify('تم نسخ التوكن');
                     }
                   }}
                   className="w-full flex items-center justify-between p-3 bg-purple-500/10 hover:bg-purple-500/20 rounded-xl transition-colors border border-purple-500/20"

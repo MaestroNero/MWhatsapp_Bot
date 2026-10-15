@@ -1,3 +1,4 @@
+import { useConfirm } from "@/components/confirm-dialog";
 /**
  * Security Page — Professional Enhancement v3
  * الحماية والأمان — تخصيص عالي واحترافي
@@ -258,6 +259,7 @@ const blockDurationOptions = [
 
 /* ═══════════════════════════════════════════ */
 export default function SecurityPage() {
+  const confirm = useConfirm();
   const isMobile = useIsMobile();
   const { toast } = useToast();
   const { data: blockedWords = [], isLoading: loadingWords } = useBlockedWords();
@@ -404,7 +406,7 @@ export default function SecurityPage() {
   }
 
   async function handleDeleteWord(w: any) {
-    if (!confirm("حذف كلمة \"" + w.word + "\" نهائيا؟")) return;
+    if (!await confirm("حذف كلمة \"" + w.word + "\" نهائيا؟")) return;
     try {
       await removeWord.mutateAsync(w.id);
       toast({ title: "تم الحذف", description: "تم حذف الكلمة المحظورة" });
@@ -424,7 +426,7 @@ export default function SecurityPage() {
 
   async function handleDeleteSelectedViolations() {
     if (selectedViolations.size === 0) return;
-    if (!confirm("حذف " + selectedViolations.size + " مخالفة من السجل؟")) return;
+    if (!await confirm("حذف " + selectedViolations.size + " مخالفة من السجل؟")) return;
     let count = 0;
     for (const id of Array.from(selectedViolations)) {
       try { await removeViolation.mutateAsync(id); count++; } catch {}
@@ -444,7 +446,7 @@ export default function SecurityPage() {
   }
 
   async function handleDeleteViolationsByPhone(phone: string) {
-    if (!confirm("حذف جميع مخالفات هذا الرقم؟")) return;
+    if (!await confirm("حذف جميع مخالفات هذا الرقم؟")) return;
     try {
       await removeByPhone.mutateAsync(phone);
       toast({ title: "تم الحذف", description: "تم حذف مخالفات الرقم" });

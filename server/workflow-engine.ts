@@ -350,14 +350,9 @@ class WorkflowEngine {
           const imageUrl = config?.imageUrl ? this.replaceVars(config.imageUrl, variables) : "";
           if (imageUrl) {
             try {
-              const { whatsappService } = await import("./integrations/whatsapp");
-              const phone = session.phone.includes("@") ? session.phone : `${session.phone}@c.us`;
-              await whatsappService.sendMessage({
-                to: phone,
-                message: caption || "",
-                mediaUrl: imageUrl,
-                caption: caption || undefined,
-              });
+              const { sendToContact } = await import("./channels/registry");
+              const sent = await sendToContact(session.phone, caption || "", imageUrl);
+              if (!sent.ok) throw new Error(sent.error);
             } catch (e) {
               console.error("[WorkflowEngine] send_image error:", e);
               responses.push(caption ? `📷 ${caption}\n${imageUrl}` : `📷 ${imageUrl}`);
@@ -703,13 +698,13 @@ class WorkflowEngine {
 
             const result = await this.executeSteps(session, steps, currentStepIndex + 1, variables);
             
-            // Send the response to the user via WhatsApp
+            // Send the response on the customer's own channel
             if (result.response) {
               // Import whatsappService dynamically to avoid circular deps
               try {
-                const { whatsappService } = await import("./integrations/whatsapp");
-                const phone = session.phone.includes("@") ? session.phone : `${session.phone}@c.us`;
-                await whatsappService.sendMessage({ to: phone, message: result.response });
+                const { sendToContact } = await import("./channels/registry");
+                const sent = await sendToContact(session.phone, result.response);
+                if (!sent.ok) throw new Error(sent.error);
               } catch (e) {
                 console.error("[WorkflowEngine] Send approval response error:", e);
               }

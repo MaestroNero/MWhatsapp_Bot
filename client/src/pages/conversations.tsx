@@ -1,3 +1,7 @@
+import { LegacyWorkspaceImport } from "@/components/legacy-workspace-import";
+import { usePermissions } from "@/hooks/use-permissions";
+import { useWorkspace, conversationKey } from "@/hooks/use-workspace";
+import { ConversationControls } from "@/components/conversation-controls";
 import { useState, useRef, useMemo, useCallback, useEffect } from "react";
 import { Layout } from "@/components/layout";
 import {
@@ -37,738 +41,14 @@ import {
   type SectionTab,
 } from "@/features/conversations";
 import { VirtualConversationList } from "@/features/conversations/components/VirtualConversationList";
-
-// ═══════════════════════════════════════════
-// LOGGER (Task 7)
-// ═══════════════════════════════════════════
-const LOG_LEVELS = { INFO: "INFO", WARN: "WARN", ERROR: "ERROR", DEBUG: "DEBUG", SECURITY: "SECURITY" } as const;
-
-class ConversationLogger {
-  private logs: Array<{ timestamp: string; level: string; action: string; details?: string }> = [];
-  private maxLogs = 500;
-
-  private maskPhone(phone: string): string {
-    if (!phone || phone.length < 6) return "***";
-    return phone.slice(0, 3) + "****" + phone.slice(-3);
-  }
-
-  private sanitize(data: any): any {
-    if (typeof data === "string") {
-      return data.replace(/\b\d{10,15}\b/g, (m: string) => this.maskPhone(m));
-    }
-    if (typeof data === "object" && data !== null) {
-      const clean: any = {};
-      for (const [k, v] of Object.entries(data)) {
-        if (["password", "token", "secret", "apikey", "authorization"].includes(k.toLowerCase())) {
-          clean[k] = "[REDACTED]";
-        } else if (k === "phone" || k === "senderPhone") {
-          clean[k] = this.maskPhone(String(v));
-        } else {
-          clean[k] = this.sanitize(v);
-        }
-      }
-      return clean;
-    }
-    return data;
-  }
-
-  log(level: string, action: string, details?: any) {
-    const entry = {
-      timestamp: new Date().toISOString(),
-      level,
-      action,
-      details: details ? JSON.stringify(this.sanitize(details)) : undefined,
-    };
-    this.logs.push(entry);
-    if (this.logs.length > this.maxLogs) {
-      this.logs.shift();
-    }
-    const style = level === "ERROR" ? "color: red" : level === "WARN" ? "color: orange" : level === "SECURITY" ? "color: magenta" : "color: #888";
-    console.log(`%c[${entry.timestamp}] [${level}] ${action}`, style, details ? this.sanitize(details) : "");
-  }
-
-  getLogs() { return [...this.logs]; }
-  clear() { this.logs = []; }
-}
-
-const logger = new ConversationLogger();
-
-// ═══════════════════════════════════════════
-// SECURITY UTILS (Task 8)
-// ═══════════════════════════════════════════
-function sanitizeContent(text: string): string {
-  return text
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<[^>]+>/g, "")
-    .replace(/javascript:/gi, "")
-    .replace(/on\w+=/gi, "");
-}
-
-/** Clean chat-list / bubble content (hide base64 / protocol junk) */
-function cleanMessageContent(text: string, truncateAt = 0): string {
-  const t = sanitizeContent(text || "").trim();
-  if (!t) return truncateAt ? "…" : "";
-  if (
-    t.length > 80 &&
-    (/^\/9j\//.test(t) || /^iVBOR/.test(t) || /^data:image\//i.test(t) || /^[A-Za-z0-9+/=\s]{100,}$/.test(t.slice(0, 200)))
-  ) {
-    return "📷 صورة";
-  }
-  const labels: Record<string, string> = {
-    "[image]": "📷 صورة",
-    "[video]": "🎬 فيديو",
-    "[ptt]": "🎤 رسالة صوتية",
-    "[audio]": "🎵 مقطع صوتي",
-    "[document]": "📄 مستند",
-    "[sticker]": "ملصق",
-    "[call_log]": "📞 مكالمة",
-    "[gp2]": "إشعار مجموعة",
-    "[e2e_notification]": "إشعار",
-    "[location]": "📍 موقع",
-  };
-  const labeled = labels[t.toLowerCase()];
-  if (labeled) return labeled;
-  if (truncateAt > 0 && t.length > truncateAt) return t.slice(0, truncateAt - 1) + "…";
-  return t;
-}
-
-function formatChatPreview(text: string): string {
-  return cleanMessageContent(text, 60);
-}
-
-function maskPhoneForDisplay(phone: string, showFull = false): string {
-  if (showFull || !phone || phone.length < 6) return phone || "غير معروف";
-  // Hide raw WhatsApp JIDs in list by default
-  if (phone.includes("@g.us")) return "مجموعة";
-  if (phone.includes("@")) return "محادثة واتساب";
-  return phone.slice(0, 4) + "••••" + phone.slice(-3);
-}
-
-function detectSuspiciousInput(text: string): { suspicious: boolean; reason?: string } {
-  const patterns = [
-    { regex: /<script/i, reason: "محاولة حقن سكربت" },
-    { regex: /javascript:/i, reason: "محاولة تنفيذ JavaScript" },
-    { regex: /on(error|load|click|mouse)=/i, reason: "محاولة حقن أحداث" },
-    { regex: /SELECT.*FROM|DROP\s+TABLE|INSERT\s+INTO|DELETE\s+FROM/i, reason: "محاولة حقن SQL" },
-    { regex: /\{\{.*\}\}|\$\{.*\}/i, reason: "محاولة حقن قوالب" },
-  ];
-  for (const p of patterns) {
-    if (p.regex.test(text)) {
-      logger.log(LOG_LEVELS.SECURITY, "Suspicious input detected", { reason: p.reason });
-      return { suspicious: true, reason: p.reason };
-    }
-  }
-  return { suspicious: false };
-}
-
-// ═══════════════════════════════════════════
-// FILE UPLOAD VALIDATION (Task 3)
-// ═══════════════════════════════════════════
-const FILE_LIMITS = {
-  image: { maxSize: 16 * 1024 * 1024, types: ["image/jpeg", "image/png", "image/gif", "image/webp"], label: "صورة" },
-  video: { maxSize: 64 * 1024 * 1024, types: ["video/mp4", "video/3gpp", "video/quicktime"], label: "فيديو" },
-  document: { maxSize: 100 * 1024 * 1024, types: ["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain", "application/zip", "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"], label: "مستند" },
-};
-
-function validateFile(file: File, type: keyof typeof FILE_LIMITS): { valid: boolean; error?: string } {
-  const limit = FILE_LIMITS[type];
-  if (!limit.types.includes(file.type)) {
-    return { valid: false, error: `نوع الملف غير مدعوم. الأنواع المسموحة: ${limit.types.join(", ")}` };
-  }
-  if (file.size > limit.maxSize) {
-    return { valid: false, error: `حجم الملف كبير جداً. الحد الأقصى: ${(limit.maxSize / 1024 / 1024).toFixed(0)} ميغابايت` };
-  }
-  return { valid: true };
-}
-
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return bytes + " B";
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
-  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
-}
-
-// ═══════════════════════════════════════════
-// INPUT VALIDATION (Task 6)
-// ═══════════════════════════════════════════
-const MAX_MESSAGE_LENGTH = 4096;
-
-function validateMessageInput(text: string): { valid: boolean; error?: string; warning?: string } {
-  const trimmed = text.trim();
-  if (trimmed.length < 1) {
-    return { valid: false, error: "لا يمكن إرسال رسالة فارغة" };
-  }
-  if (trimmed.length > MAX_MESSAGE_LENGTH) {
-    return { valid: false, error: `الرسالة طويلة جداً (${trimmed.length}/${MAX_MESSAGE_LENGTH} حرف)` };
-  }
-  const suspicious = detectSuspiciousInput(trimmed);
-  if (suspicious.suspicious) {
-    return { valid: false, error: `تم رفض الرسالة: ${suspicious.reason}` };
-  }
-  if (trimmed.length > MAX_MESSAGE_LENGTH * 0.8) {
-    return { valid: true, warning: `الرسالة طويلة (${trimmed.length}/${MAX_MESSAGE_LENGTH})` };
-  }
-  return { valid: true };
-}
-
-// ═══════════════════════════════════════════
-// NOTIFICATION SOUND (Feature 11)
-// ═══════════════════════════════════════════
-const notificationSound = (() => {
-  try {
-    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
-    return {
-      play: () => {
-        try {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.frequency.setValueAtTime(880, ctx.currentTime);
-          osc.frequency.setValueAtTime(1100, ctx.currentTime + 0.1);
-          gain.gain.setValueAtTime(0.3, ctx.currentTime);
-          gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
-          osc.start(ctx.currentTime);
-          osc.stop(ctx.currentTime + 0.3);
-        } catch {}
-      },
-    };
-  } catch {
-    return { play: () => {} };
-  }
-})();
-
-// ═══════════════════════════════════════════
-// QUICK REPLIES (Feature 5)
-// ═══════════════════════════════════════════
-const DEFAULT_QUICK_REPLIES = [
-  { id: "1", text: "مرحباً! كيف يمكنني مساعدتك؟", label: "ترحيب" },
-  { id: "2", text: "شكراً لتواصلك معنا، سنرد عليك قريباً", label: "شكراً" },
-  { id: "3", text: "تم استلام طلبك وجاري المعالجة", label: "استلام" },
-  { id: "4", text: "هل تحتاج مساعدة إضافية؟", label: "متابعة" },
-  { id: "5", text: "شكراً لك! تم حل المشكلة بنجاح", label: "حل" },
-  { id: "6", text: "يرجى إرسال رقم الطلب لمتابعة حالته", label: "رقم الطلب" },
-];
-
-// ═══════════════════════════════════════════
-// IMAGE LIGHTBOX COMPONENT
-// ═══════════════════════════════════════════
-function ImageLightbox({ url, onClose }: { url: string; onClose: () => void }) {
-  return (
-    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-      className="fixed inset-0 bg-black/90 flex items-center justify-center z-[100] cursor-pointer"
-      onClick={onClose}>
-      <button onClick={onClose} className="absolute top-4 left-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10">
-        <X className="w-6 h-6" />
-      </button>
-      <a href={url} download target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}
-        className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10" title="تحميل">
-        <Download className="w-6 h-6" />
-      </a>
-      <img src={url} alt="صورة" className="max-w-[90vw] max-h-[90vh] object-contain rounded-lg" onClick={(e) => e.stopPropagation()} />
-    </motion.div>
-  );
-}
-
-function ErrorBanner({ error, onRetry, onDismiss }: { error: string; onRetry?: () => void; onDismiss?: () => void }) {
-  return (
-    <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }}
-      className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 flex items-center gap-3">
-      <AlertTriangle className="w-5 h-5 text-red-400 flex-shrink-0" />
-      <span className="text-red-300 text-sm flex-1">{error}</span>
-      {onRetry && (
-        <button onClick={onRetry} className="px-3 py-1 text-xs bg-red-500/20 hover:bg-red-500/30 text-red-300 rounded-lg transition-colors flex items-center gap-1">
-          <RefreshCw className="w-3 h-3" /> إعادة المحاولة
-        </button>
-      )}
-      {onDismiss && (
-        <button onClick={onDismiss} className="text-red-400/50 hover:text-red-400 transition-colors"><X className="w-4 h-4" /></button>
-      )}
-    </motion.div>
-  );
-}
-
-function NetworkStatus({ isOnline, wsConnected, waReady }: { isOnline: boolean; wsConnected: boolean; waReady: boolean }) {
-  if (isOnline && wsConnected && waReady) return null;
-  const msg = !isOnline
-    ? { icon: <WifiOff className="w-3.5 h-3.5" />, text: "لا يوجد اتصال بالإنترنت", color: "bg-red-500/10 text-red-400" }
-    : !waReady
-    ? { icon: <Loader2 className="w-3.5 h-3.5 animate-spin" />, text: "واتساب غير متصل — جاري إعادة الاتصال...", color: "bg-orange-500/10 text-orange-400" }
-    : { icon: <Wifi className="w-3.5 h-3.5 animate-pulse" />, text: "جاري إعادة الاتصال...", color: "bg-yellow-500/10 text-yellow-400" };
-  return (
-    <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}
-      className={`flex items-center gap-2 px-4 py-2 text-xs font-medium ${msg.color}`}>
-      {msg.icon} {msg.text}
-    </motion.div>
-  );
-}
-
-function MessageStatusIcon({ status }: { status: string }) {
-  switch (status) {
-    case "sent": return <Check className="w-3.5 h-3.5 text-muted-foreground/50" />;
-    case "delivered": return <CheckCheck className="w-3.5 h-3.5 text-muted-foreground/50" />;
-    case "read": return <CheckCheck className="w-3.5 h-3.5 text-blue-400" />;
-    case "failed": case "error": return <XCircle className="w-3.5 h-3.5 text-red-400" />;
-    case "processing": return <Clock className="w-3.5 h-3.5 text-yellow-400 animate-pulse" />;
-    default: return <Clock className="w-3.5 h-3.5 text-muted-foreground/30" />;
-  }
-}
-
-function UnreadBadge({ count }: { count: number }) {
-  if (count <= 0) return null;
-  return (
-    <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#25d366] text-[#111b21] text-[11px] font-bold tabular-nums">
-      {count > 99 ? "99+" : count}
-    </span>
-  );
-}
-
-function FilePreview({ file, onRemove }: { file: File; onRemove: () => void }) {
-  const isImage = file.type.startsWith("image/");
-  const isVideo = file.type.startsWith("video/");
-  const [preview, setPreview] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (isImage) {
-      const url = URL.createObjectURL(file);
-      setPreview(url);
-      return () => URL.revokeObjectURL(url);
-    }
-  }, [file, isImage]);
-
-  return (
-    <motion.div initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.8 }}
-      className="relative group bg-white/5 border border-white/10 rounded-xl p-3 flex items-center gap-3">
-      {isImage && preview ? (
-        <img src={preview} alt="" className="w-12 h-12 rounded-lg object-cover" />
-      ) : isVideo ? (
-        <div className="w-12 h-12 rounded-lg bg-violet-500/20 flex items-center justify-center"><Video className="w-6 h-6 text-violet-400" /></div>
-      ) : (
-        <div className="w-12 h-12 rounded-lg bg-blue-500/20 flex items-center justify-center"><FileText className="w-6 h-6 text-blue-400" /></div>
-      )}
-      <div className="flex-1 min-w-0">
-        <p className="text-sm text-foreground truncate">{file.name}</p>
-        <p className="text-xs text-muted-foreground">{formatFileSize(file.size)}</p>
-      </div>
-      <button onClick={onRemove} className="opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-full bg-red-500/20 hover:bg-red-500/30 text-red-400">
-        <X className="w-4 h-4" />
-      </button>
-    </motion.div>
-  );
-}
-
-function EmptyState({ icon: Icon, title, description }: { icon: any; title: string; description: string }) {
-  return (
-    <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}
-      className="flex flex-col items-center justify-center h-full text-center p-8">
-      <div className="w-20 h-20 rounded-full bg-white/5 border border-white/10 flex items-center justify-center mb-5">
-        <Icon className="w-10 h-10 text-muted-foreground/50" />
-      </div>
-      <h3 className="text-lg font-semibold text-foreground/70 mb-2">{title}</h3>
-      <p className="text-sm text-muted-foreground/60 max-w-sm">{description}</p>
-    </motion.div>
-  );
-}
-
-// ═══════════════════════════════════════════
-// TYPING INDICATOR (Feature 1)
-// ═══════════════════════════════════════════
-function TypingIndicator() {
-  return (
-    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
-      className="flex justify-end mb-1">
-      <div className="bg-white/[0.07] border border-white/10 rounded-2xl px-4 py-3 flex items-center gap-1.5">
-        <div className="flex gap-1">
-          {[0, 1, 2].map(i => (
-            <motion.div key={i}
-              className="w-2 h-2 rounded-full bg-muted-foreground/40"
-              animate={{ y: [0, -4, 0] }}
-              transition={{ duration: 0.6, repeat: Infinity, delay: i * 0.15 }} />
-          ))}
-        </div>
-        <span className="text-[10px] text-muted-foreground/50 mr-1">يكتب...</span>
-      </div>
-    </motion.div>
-  );
-}
-
-// ═══════════════════════════════════════════
-// QUICK REPLIES PANEL (Feature 5)
-// ═══════════════════════════════════════════
-function QuickRepliesPanel({ onSelect, onClose }: { onSelect: (text: string) => void; onClose: () => void }) {
-  return (
-    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 10 }}
-      className="absolute bottom-full left-0 right-0 mb-2 mx-4 bg-card border border-white/10 rounded-xl shadow-xl overflow-hidden z-20">
-      <div className="flex items-center justify-between px-3 py-2 border-b border-white/5">
-        <span className="text-xs font-semibold text-foreground/70 flex items-center gap-1.5">
-          <Zap className="w-3.5 h-3.5 text-yellow-400" /> الردود السريعة
-        </span>
-        <button onClick={onClose} className="text-muted-foreground hover:text-foreground"><X className="w-3.5 h-3.5" /></button>
-      </div>
-      <div className="max-h-48 overflow-y-auto p-1.5">
-        {DEFAULT_QUICK_REPLIES.map(qr => (
-          <button key={qr.id} onClick={() => { onSelect(qr.text); onClose(); }}
-            className="w-full text-right px-3 py-2 rounded-lg hover:bg-white/5 transition-colors group">
-            <span className="text-[10px] text-primary/60 font-semibold">{qr.label}</span>
-            <p className="text-xs text-foreground/80 truncate">{qr.text}</p>
-          </button>
-        ))}
-      </div>
-    </motion.div>
-  );
-}
-
-// ═══════════════════════════════════════════
-// CONTACT INFO PANEL (Feature 10)
-// ═══════════════════════════════════════════
-function ContactInfoPanel({ conversation, onClose, showPhoneNumbers, notes, onSaveNote }: { conversation: Conversation; onClose: () => void; showPhoneNumbers: boolean; notes?: string; onSaveNote?: (note: string) => void }) {
-  const totalMessages = conversation.messages.length;
-  const inbound = conversation.messages.filter(m => m.direction === "inbound").length;
-  const outbound = conversation.messages.filter(m => m.direction === "outbound").length;
-  const mediaMessages = conversation.messages.filter(m => m.messageType !== "text");
-  const firstMsg = conversation.messages[0];
-  const lastMsg = conversation.messages[conversation.messages.length - 1];
-  const [noteText, setNoteText] = useState(notes || "");
-  const [editingNote, setEditingNote] = useState(false);
-
-  // Response rate
-  const responseRate = outbound > 0 && inbound > 0 ? Math.round((outbound / inbound) * 100) : 0;
-  // Average response time (simplified)
-  const avgResponseLabel = outbound > 0 ? "نشط" : "لم يتم الرد بعد";
-
-  return (
-    <motion.div initial={{ x: -300, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -300, opacity: 0 }}
-      transition={{ type: "spring", damping: 25 }}
-      className="w-[320px] border-l border-white/5 bg-card/40 backdrop-blur-sm flex flex-col overflow-hidden flex-shrink-0">
-      {/* Header */}
-      <div className="p-4 border-b border-white/5 flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-foreground">معلومات جهة الاتصال</h3>
-        <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/5 text-muted-foreground"><X className="w-4 h-4" /></button>
-      </div>
-
-      <div className="flex-1 overflow-y-auto p-4 space-y-5">
-        {/* Avatar + Name */}
-        <div className="text-center">
-          <div className={`w-20 h-20 rounded-full mx-auto flex items-center justify-center mb-3 relative ${
-            conversation.isGroup ? "bg-blue-500/20 text-blue-400" : "bg-primary/20 text-primary"
-          }`}>
-            {conversation.isGroup ? <Users className="w-10 h-10" /> : <User className="w-10 h-10" />}
-            <div className={`absolute bottom-0 right-0 w-5 h-5 rounded-full border-2 border-card flex items-center justify-center ${
-              conversation.status === "success" ? "bg-green-500" : conversation.status === "failed" ? "bg-red-500" : "bg-gray-500"
-            }`}>
-              {conversation.status === "success" ? <Check className="w-3 h-3 text-white" /> : <Clock className="w-3 h-3 text-white" />}
-            </div>
-          </div>
-          <h4 className="text-base font-bold text-foreground">{conversation.name}</h4>
-          <p className="text-xs text-muted-foreground/60 font-mono mt-1">
-            {showPhoneNumbers ? conversation.phone : maskPhoneForDisplay(conversation.phone)}
-          </p>
-          {conversation.isGroup && <p className="text-[10px] text-blue-400 mt-1">مجموعة</p>}
-        </div>
-
-        {/* Stats Grid */}
-        <div className="grid grid-cols-2 gap-2">
-          <div className="bg-white/[0.03] rounded-xl p-3 text-center border border-white/5">
-            <p className="text-lg font-bold text-foreground">{totalMessages}</p>
-            <p className="text-[10px] text-muted-foreground/60">إجمالي الرسائل</p>
-          </div>
-          <div className="bg-white/[0.03] rounded-xl p-3 text-center border border-white/5">
-            <p className="text-lg font-bold text-primary">{responseRate}%</p>
-            <p className="text-[10px] text-muted-foreground/60">معدل الرد</p>
-          </div>
-        </div>
-
-        {/* Quick Info */}
-        <div className="space-y-2">
-          <h5 className="text-[10px] text-muted-foreground/50 uppercase tracking-wider flex items-center gap-1.5">
-            <MessageSquare className="w-3 h-3" /> الإحصائيات
-          </h5>
-          <InfoRow icon={<ArrowDown className="w-3.5 h-3.5 text-green-400" />} label="رسائل واردة" value={String(inbound)} />
-          <InfoRow icon={<Send className="w-3.5 h-3.5 text-blue-400 rotate-180" />} label="رسائل صادرة" value={String(outbound)} />
-          {mediaMessages.length > 0 && (
-            <InfoRow icon={<Image className="w-3.5 h-3.5 text-purple-400" />} label="وسائط" value={String(mediaMessages.length)} />
-          )}
-          <InfoRow icon={<Sparkles className="w-3.5 h-3.5 text-yellow-400" />} label="الحالة" value={avgResponseLabel} />
-        </div>
-
-        {/* Timeline */}
-        <div className="space-y-2">
-          <h5 className="text-[10px] text-muted-foreground/50 uppercase tracking-wider flex items-center gap-1.5">
-            <Calendar className="w-3 h-3" /> النشاط
-          </h5>
-          {firstMsg && (
-            <InfoRow icon={<Calendar className="w-3.5 h-3.5" />} label="أول رسالة"
-              value={(() => { try { return format(new Date(firstMsg.createdAt), "d MMM yyyy", { locale: ar }); } catch { return "-"; } })()} />
-          )}
-          {lastMsg && (
-            <InfoRow icon={<Clock className="w-3.5 h-3.5" />} label="آخر رسالة"
-              value={(() => { try { return format(new Date(lastMsg.createdAt), "d MMM yyyy h:mm a", { locale: ar }); } catch { return "-"; } })()} />
-          )}
-        </div>
-
-        {/* Status Tags */}
-        <div className="space-y-2">
-          <h5 className="text-[10px] text-muted-foreground/50 uppercase tracking-wider flex items-center gap-1.5">
-            <Shield className="w-3 h-3" /> الحالة
-          </h5>
-          <div className="flex flex-wrap gap-1.5">
-            {conversation.isStarred && <StatusTag color="yellow" label="مميز" />}
-            {conversation.isPinned && <StatusTag color="blue" label="مثبت" />}
-            {conversation.isMuted && <StatusTag color="gray" label="مكتوم" />}
-            {conversation.hasFailedMessages && <StatusTag color="red" label="رسائل فاشلة" />}
-            {conversation.unreadCount > 0 && <StatusTag color="green" label={`${conversation.unreadCount} غير مقروءة`} />}
-          </div>
-        </div>
-
-        {/* Contact Notes */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <h5 className="text-[10px] text-muted-foreground/50 uppercase tracking-wider flex items-center gap-1.5">
-              <Type className="w-3 h-3" /> ملاحظات
-            </h5>
-            <button onClick={() => setEditingNote(!editingNote)}
-              className="text-[10px] text-primary hover:text-primary/80 transition-colors">
-              {editingNote ? "إلغاء" : noteText ? "تعديل" : "إضافة"}
-            </button>
-          </div>
-          {editingNote ? (
-            <div className="space-y-2">
-              <textarea value={noteText} onChange={(e) => setNoteText(e.target.value)}
-                placeholder="أضف ملاحظة عن جهة الاتصال..."
-                className="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-xs text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-primary/40 resize-none"
-                rows={3} />
-              <button onClick={() => { onSaveNote?.(noteText); setEditingNote(false); }}
-                className="w-full py-1.5 rounded-lg bg-primary/20 text-primary text-xs font-medium hover:bg-primary/30 transition-colors">
-                حفظ
-              </button>
-            </div>
-          ) : noteText ? (
-            <p className="text-xs text-foreground/70 bg-white/[0.03] rounded-lg p-2.5 border border-white/5 whitespace-pre-wrap">{noteText}</p>
-          ) : (
-            <p className="text-[10px] text-muted-foreground/40 italic">لا توجد ملاحظات</p>
-          )}
-        </div>
-      </div>
-    </motion.div>
-  );
-}
-
-function InfoRow({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
-  return (
-    <div className="flex items-center justify-between py-1.5 px-2 rounded-lg bg-white/[0.02]">
-      <div className="flex items-center gap-2 text-muted-foreground/60">
-        {icon}
-        <span className="text-xs">{label}</span>
-      </div>
-      <span className="text-xs text-foreground/80 font-medium">{value}</span>
-    </div>
-  );
-}
-
-function StatusTag({ color, label }: { color: string; label: string }) {
-  const colors: Record<string, string> = {
-    yellow: "bg-yellow-500/10 text-yellow-400 border-yellow-500/20",
-    blue: "bg-blue-500/10 text-blue-400 border-blue-500/20",
-    gray: "bg-gray-500/10 text-gray-400 border-gray-500/20",
-    red: "bg-red-500/10 text-red-400 border-red-500/20",
-    green: "bg-green-500/10 text-green-400 border-green-500/20",
-  };
-  return (
-    <span className={`text-[10px] px-2 py-0.5 rounded-full border ${colors[color] || colors.gray}`}>{label}</span>
-  );
-}
-
-// ═══════════════════════════════════════════
-// MESSAGE CONTEXT MENU (Features 4, 3, 14)
-// ═══════════════════════════════════════════
-function MessageContextMenu({
-  msg, position, onClose, onCopy, onReply, onForward, onDelete, onSelect, isSelected, onEdit, onBookmark, isBookmarked
-}: {
-  msg: Message;
-  position: { x: number; y: number };
-  onClose: () => void;
-  onCopy: () => void;
-  onReply: () => void;
-  onForward: () => void;
-  onDelete: () => void;
-  onSelect: () => void;
-  isSelected: boolean;
-  onEdit?: () => void;
-  onBookmark?: () => void;
-  isBookmarked?: boolean;
-}) {
-  useEffect(() => {
-    const handler = () => onClose();
-    window.addEventListener("click", handler);
-    return () => window.removeEventListener("click", handler);
-  }, [onClose]);
-
-  return (
-    <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9 }}
-      className="fixed z-50 bg-card border border-white/10 rounded-xl shadow-2xl py-1 min-w-[180px] overflow-hidden backdrop-blur-md"
-      style={{ top: position.y, left: position.x }}
-      onClick={e => e.stopPropagation()}>
-      <ContextMenuItem icon={<Copy className="w-3.5 h-3.5" />} label="نسخ" onClick={onCopy} />
-      <ContextMenuItem icon={<Reply className="w-3.5 h-3.5" />} label="رد" onClick={onReply} />
-      {onEdit && <ContextMenuItem icon={<Pencil className="w-3.5 h-3.5" />} label="تعديل" onClick={onEdit} />}
-      <ContextMenuItem icon={<CornerUpRight className="w-3.5 h-3.5" />} label="تحويل" onClick={onForward} />
-      {onBookmark && (
-        <ContextMenuItem icon={isBookmarked ? <BookmarkCheck className="w-3.5 h-3.5 text-yellow-400" /> : <Bookmark className="w-3.5 h-3.5" />}
-          label={isBookmarked ? "إزالة العلامة" : "وضع علامة"} onClick={onBookmark} />
-      )}
-      <ContextMenuItem icon={isSelected ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
-        label={isSelected ? "إلغاء التحديد" : "تحديد"} onClick={onSelect} />
-      <div className="border-t border-white/5 my-1" />
-      <ContextMenuItem icon={<Trash2 className="w-3.5 h-3.5" />} label="حذف" onClick={onDelete} danger />
-    </motion.div>
-  );
-}
-
-function ContextMenuItem({ icon, label, onClick, danger }: { icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean }) {
-  return (
-    <button onClick={onClick}
-      className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs transition-colors ${
-        danger ? "text-red-400 hover:bg-red-500/10" : "text-foreground/80 hover:bg-white/5"
-      }`}>
-      {icon}
-      {label}
-    </button>
-  );
-}
-
-// ═══════════════════════════════════════════
-// REPLY PREVIEW (Feature 3)
-// ═══════════════════════════════════════════
-function ReplyPreview({ msg, onCancel }: { msg: Message; onCancel: () => void }) {
-  return (
-    <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}
-      className="px-4 py-2 border-t border-white/5 bg-primary/5">
-      <div className="flex items-center gap-3">
-        <div className="w-1 h-8 rounded-full bg-primary flex-shrink-0" />
-        <div className="flex-1 min-w-0">
-          <p className="text-[10px] text-primary font-semibold">{msg.senderName || "أنت"}</p>
-          <p className="text-xs text-foreground/60 truncate">{sanitizeContent(msg.content || "")}</p>
-        </div>
-        <button onClick={onCancel} className="p-1 rounded-full hover:bg-white/5 text-muted-foreground"><X className="w-3.5 h-3.5" /></button>
-      </div>
-    </motion.div>
-  );
-}
-
-// ═══════════════════════════════════════════
-// FORWARD DIALOG (Feature 14)
-// ═══════════════════════════════════════════
-function ForwardDialog({ conversations, onForward, onClose }: {
-  conversations: Conversation[];
-  onForward: (phone: string) => void;
-  onClose: () => void;
-}) {
-  const [fwdSearch, setFwdSearch] = useState("");
-  const filtered = useMemo(() => {
-    if (!fwdSearch.trim()) return conversations.slice(0, 20);
-    const q = fwdSearch.toLowerCase();
-    return conversations.filter(c => c.name.toLowerCase().includes(q) || c.phone.includes(q)).slice(0, 20);
-  }, [conversations, fwdSearch]);
-
-  return (
-    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={onClose}>
-      <motion.div initial={{ scale: 0.9 }} animate={{ scale: 1 }} exit={{ scale: 0.9 }}
-        className="bg-card border border-white/10 rounded-2xl shadow-2xl w-[380px] max-h-[500px] flex flex-col overflow-hidden"
-        onClick={e => e.stopPropagation()}>
-        <div className="p-4 border-b border-white/5">
-          <h3 className="text-sm font-bold text-foreground mb-3 flex items-center gap-2">
-            <CornerUpRight className="w-4 h-4 text-primary" /> تحويل الرسالة إلى
-          </h3>
-          <div className="relative">
-            <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
-            <input type="text" placeholder="بحث..." value={fwdSearch} onChange={e => setFwdSearch(e.target.value)}
-              className="w-full pr-9 pl-3 py-2 rounded-lg bg-white/5 border border-white/10 text-xs text-foreground focus:outline-none focus:border-primary/40" />
-          </div>
-        </div>
-        <div className="flex-1 overflow-y-auto">
-          {filtered.map(c => (
-            <button key={c.phone} onClick={() => onForward(c.phone)}
-              className="w-full flex items-center gap-3 p-3 hover:bg-white/5 transition-colors text-right">
-              <div className={`w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0 ${c.isGroup ? "bg-blue-500/20 text-blue-400" : "bg-primary/20 text-primary"}`}>
-                {c.isGroup ? <Users className="w-4 h-4" /> : <User className="w-4 h-4" />}
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-xs font-medium text-foreground truncate">{c.name}</p>
-                <p className="text-[10px] text-muted-foreground/50">{c.phone}</p>
-              </div>
-            </button>
-          ))}
-        </div>
-        <div className="p-3 border-t border-white/5">
-          <button onClick={onClose} className="w-full py-2 text-xs text-muted-foreground hover:text-foreground transition-colors">إلغاء</button>
-        </div>
-      </motion.div>
-    </motion.div>
-  );
-}
-
-// ═══════════════════════════════════════════
-// MULTI-SELECT TOOLBAR (Feature 15)
-// ═══════════════════════════════════════════
-function MultiSelectToolbar({ count, onDelete, onForward, onClear }: {
-  count: number; onDelete: () => void; onForward: () => void; onClear: () => void;
-}) {
-  return (
-    <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }}
-      className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 bg-card border border-white/10 rounded-2xl shadow-2xl px-4 py-3 flex items-center gap-4">
-      <span className="text-xs text-foreground/80 font-medium">{count} رسالة محددة</span>
-      <div className="flex items-center gap-1">
-        <button onClick={onForward} className="p-2 rounded-lg hover:bg-white/5 text-muted-foreground hover:text-foreground transition-colors" title="تحويل">
-          <CornerUpRight className="w-4 h-4" />
-        </button>
-        <button onClick={onDelete} className="p-2 rounded-lg hover:bg-red-500/10 text-muted-foreground hover:text-red-400 transition-colors" title="حذف">
-          <Trash2 className="w-4 h-4" />
-        </button>
-        <button onClick={onClear} className="p-2 rounded-lg hover:bg-white/5 text-muted-foreground hover:text-foreground transition-colors" title="إلغاء">
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-    </motion.div>
-  );
-}
-
-// ═══════════════════════════════════════════
-// EXPORT CONVERSATION (Feature 12)
-// ═══════════════════════════════════════════
-function exportConversation(conversation: Conversation) {
-  const lines = [
-    `محادثة: ${conversation.name}`,
-    `الهاتف: ${conversation.phone}`,
-    `النوع: ${conversation.isGroup ? "مجموعة" : "خاص"}`,
-    `عدد الرسائل: ${conversation.messages.length}`,
-    "═".repeat(50),
-    "",
-  ];
-
-  for (const msg of conversation.messages) {
-    const time = (() => { try { return format(new Date(msg.createdAt), "yyyy/MM/dd h:mm a", { locale: ar }); } catch { return msg.createdAt; } })();
-    const sender = msg.direction === "outbound" ? "أنت" : (msg.senderName || msg.senderPhone);
-    lines.push(`[${time}] ${sender}: ${msg.content || ""}`);
-    if (msg.aiResponse) {
-      lines.push(`  🤖 رد آلي: ${msg.aiResponse}`);
-    }
-  }
-
-  const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `محادثة-${conversation.name}-${format(new Date(), "yyyy-MM-dd")}.txt`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-}
+import { LOG_LEVELS, ConversationLogger, logger, sanitizeContent, cleanMessageContent, formatChatPreview, maskPhoneForDisplay, detectSuspiciousInput, FILE_LIMITS, validateFile, formatFileSize, MAX_MESSAGE_LENGTH, validateMessageInput, notificationSound } from "@/features/conversations/utils/messages";
+import { DEFAULT_QUICK_REPLIES, ImageLightbox, ErrorBanner, NetworkStatus, MessageStatusIcon, UnreadBadge, FilePreview, EmptyState, TypingIndicator, QuickRepliesPanel, ContactInfoPanel, InfoRow, StatusTag, MessageContextMenu, ContextMenuItem, ReplyPreview, ForwardDialog, MultiSelectToolbar, exportConversation } from "@/features/conversations/components/parts";
 
 // ═══════════════════════════════════════════
 // MAIN PAGE
 // ═══════════════════════════════════════════
 export default function ConversationsPage() {
+  const { canManage } = usePermissions();
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -777,6 +57,7 @@ export default function ConversationsPage() {
   const [messageInput, setMessageInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [filterType, setFilterType] = useState<FilterType>("all");
+  const [workFilter, setWorkFilter] = useState("all");
   const [sectionTab, setSectionTab] = useState<SectionTab>("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -790,17 +71,14 @@ export default function ConversationsPage() {
     try { return new Set(JSON.parse(localStorage.getItem("read-conversations") || "[]")); } catch { return new Set(); }
   });
   // Feature 6: Pinned conversations
-  const [pinnedPhones, setPinnedPhones] = useState<Set<string>>(() => {
-    try { return new Set(JSON.parse(localStorage.getItem("pinned-conversations") || "[]")); } catch { return new Set(); }
-  });
+  const workspace = useWorkspace();
+  const pinnedPhones = useMemo(() => new Set(workspace.states.filter(s => s.pinned).flatMap(s => [s.conversationId, s.conversationId + "@c.us"])), [workspace.data]);
   // Feature 13: Muted conversations
   const [mutedPhones, setMutedPhones] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem("muted-conversations") || "[]")); } catch { return new Set(); }
   });
   // Archived conversations
-  const [archivedPhones, setArchivedPhones] = useState<Set<string>>(() => {
-    try { return new Set(JSON.parse(localStorage.getItem("archived-conversations") || "[]")); } catch { return new Set(); }
-  });
+  const archivedPhones = useMemo(() => new Set(workspace.states.filter(s => s.archived).flatMap(s => [s.conversationId, s.conversationId + "@c.us"])), [workspace.data]);
   const [attachedFile, setAttachedFile] = useState<File | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -852,9 +130,7 @@ export default function ConversationsPage() {
   // Feature: Show conversation actions menu
   const [showConvActions, setShowConvActions] = useState(false);
   // Feature: Contact notes
-  const [contactNotes, setContactNotes] = useState<Record<string, string>>(() => {
-    try { return JSON.parse(localStorage.getItem("contact-notes") || "{}"); } catch { return {}; }
-  });
+  const contactNotes = useMemo(() => Object.fromEntries(workspace.states.flatMap(s => [[s.conversationId, s.notes || ""], [s.conversationId + "@c.us", s.notes || ""]])), [workspace.data]);
 
   // Helper: convert File to base64 for media upload
   const fileToBase64 = useCallback(
@@ -884,13 +160,10 @@ export default function ConversationsPage() {
   }, []);
 
   // Save per-contact note (persists to localStorage)
-  const saveContactNote = useCallback((phone: string, note: string) => {
-    setContactNotes(prev => {
-      const updated = { ...prev, [phone]: note };
-      localStorage.setItem("contact-notes", JSON.stringify(updated));
-      return updated;
-    });
-  }, []);
+  const saveContactNote = async (phone: string, note: string) => {
+    await workspace.update.mutateAsync({ id: phone, notes: note });
+    toast({ title: "تم حفظ الملاحظة" });
+  };
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatContainerRef = useRef<HTMLDivElement>(null);
@@ -1162,6 +435,10 @@ export default function ConversationsPage() {
   // Filtered Conversations
   const filteredConversations = useMemo(() => {
     let result = conversations;
+    if (workFilter !== "all") result = result.filter(c => {
+      const state = workspace.states.find(s => s.conversationId === conversationKey(c.phone));
+      return workFilter === "unassigned" ? !state?.assignedTo : (state?.status || "new") === workFilter;
+    });
     if (sectionTab === "archived") {
       result = result.filter((c) => archivedPhones.has(c.phone));
     } else {
@@ -1198,7 +475,7 @@ export default function ConversationsPage() {
     }
 
     return result;
-  }, [conversations, searchQuery, filterType, sectionTab, dateFrom, dateTo, archivedPhones]);
+  }, [conversations, searchQuery, filterType, sectionTab, dateFrom, dateTo, archivedPhones, workFilter, workspace.data]);
 
   // Selected conversation
   const selectedConversation = useMemo(() => {
@@ -1217,7 +494,7 @@ export default function ConversationsPage() {
   // Highlight search text in message content
   function highlightText(text: string, query: string) {
     if (!query) return text;
-    const parts = text.split(new RegExp(`(${query})`, 'gi'));
+    const parts = text.split(new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi'));
     return parts.map((part, i) =>
       part.toLowerCase() === query.toLowerCase()
         ? <span key={i} className="bg-yellow-300 text-black rounded px-1">{part}</span>
@@ -1305,16 +582,7 @@ export default function ConversationsPage() {
   }, []);
 
   // Feature 6: Pin / Unpin
-  const togglePin = useCallback((phone: string) => {
-    const willPin = !pinnedPhones.has(phone);
-    setPinnedPhones(prev => {
-      const next = new Set(prev);
-      if (next.has(phone)) next.delete(phone); else next.add(phone);
-      localStorage.setItem("pinned-conversations", JSON.stringify(Array.from(next)));
-      return next;
-    });
-    toast({ title: willPin ? "تم تثبيت المحادثة ✓" : "تم إلغاء التثبيت" });
-  }, [pinnedPhones, toast]);
+  const togglePin = (phone: string) => workspace.update.mutate({ id: phone, pinned: !pinnedPhones.has(phone) });
 
   // Feature 13: Mute / Unmute
   const toggleMute = useCallback((phone: string) => {
@@ -1329,25 +597,8 @@ export default function ConversationsPage() {
   }, [mutedPhones, toast]);
 
   // Archive / Unarchive
-  const archiveConversation = useCallback((phone: string) => {
-    setArchivedPhones(prev => {
-      const next = new Set(prev);
-      next.add(phone);
-      localStorage.setItem("archived-conversations", JSON.stringify(Array.from(next)));
-      return next;
-    });
-    if (selectedPhone === phone) setSelectedPhone(null);
-    toast({ title: "تم أرشفة المحادثة ✓" });
-  }, [selectedPhone, toast]);
-
-  const unarchiveConversation = useCallback((phone: string) => {
-    setArchivedPhones(prev => {
-      const next = new Set(prev);
-      next.delete(phone);
-      localStorage.setItem("archived-conversations", JSON.stringify(Array.from(next)));
-      return next;
-    });
-  }, []);
+  const archiveConversation = (phone: string) => workspace.update.mutate({ id: phone, archived: true }, { onSuccess: () => { if (selectedPhone === phone) setSelectedPhone(null); } });
+  const unarchiveConversation = (phone: string) => workspace.update.mutate({ id: phone, archived: false });
 
   // Feature 11: Toggle sound
   const toggleSound = useCallback(() => {
@@ -1762,11 +1013,12 @@ export default function ConversationsPage() {
   // RENDER
   // ═══════════════════════════════════════════
   return (
-    <Layout>
-      <div className="flex flex-col h-[calc(100vh-64px)] wa-inbox" dir="rtl">
+    <Layout noPadding>
+      <div className="flex flex-col h-[calc(100dvh-64px)] wa-inbox" dir="rtl">
+        <LegacyWorkspaceImport />
         {/* Network Status Banner */}
         <AnimatePresence>
-          {(!isOnline || !waReady || (!wsConnected && !wsGracePeriod)) && <NetworkStatus isOnline={isOnline} wsConnected={wsConnected} waReady={waReady} />}
+          {canManage && (!isOnline || !waReady || (!wsConnected && !wsGracePeriod)) && <NetworkStatus isOnline={isOnline} wsConnected={wsConnected} waReady={waReady} />}
         </AnimatePresence>
 
         {/* Error Banner */}
@@ -1783,15 +1035,15 @@ export default function ConversationsPage() {
           )}
         </AnimatePresence>
 
-        <div className="flex flex-1 overflow-hidden bg-[#0b141a]">
+        <div className="flex flex-1 overflow-hidden bg-[var(--wa-bg)]">
           {/* ════════════════════════════════════ */}
           {/* LEFT PANEL: Conversation List       */}
           {/* ════════════════════════════════════ */}
-          <div className={`flex flex-col border-l border-[#222d34] bg-[#111b21] ${selectedPhone ? "hidden md:flex" : "flex"} w-full md:w-[380px] lg:w-[420px] flex-shrink-0`}>
+          <div className={`flex flex-col border-l border-[hsl(var(--border))] bg-[var(--wa-panel)] ${selectedPhone ? "hidden lg:flex" : "flex"} w-full lg:w-[300px] xl:w-[360px] flex-shrink-0`}>
             {/* Header */}
-            <div className="px-4 py-3 border-b border-[#222d34] bg-[#202c33]">
+            <div className="px-4 py-3 border-b border-[hsl(var(--border))] bg-[var(--wa-elevated)]">
               <div className="flex items-center justify-between mb-3">
-                <h2 className="text-[17px] font-semibold text-[#e9edef] flex items-center gap-2">
+                <h2 className="text-[17px] font-semibold text-[var(--wa-text)] flex items-center gap-2">
                   المحادثات
                   {totalUnread > 0 && <UnreadBadge count={totalUnread} />}
                 </h2>
@@ -1815,7 +1067,7 @@ export default function ConversationsPage() {
               </div>
 
               {/* Section Tabs */}
-              <div className="flex bg-[#0b141a] rounded-lg p-0.5 gap-0.5 mb-2">
+              <div className="flex bg-[var(--wa-bg)] rounded-lg p-0.5 gap-0.5 mb-2">
                 {([
                   { key: "all" as SectionTab, label: "الكل", icon: MessageCircle, count: conversations.filter(c => !archivedPhones.has(c.phone)).length },
                   { key: "people" as SectionTab, label: "الأشخاص", icon: User, count: conversations.filter(c => !c.isGroup && !archivedPhones.has(c.phone)).length },
@@ -1825,26 +1077,29 @@ export default function ConversationsPage() {
                   <button key={tab.key} onClick={() => setSectionTab(tab.key)}
                     className={`flex-1 flex items-center justify-center gap-1 py-1.5 rounded-md text-xs font-medium transition-colors ${
                       sectionTab === tab.key
-                        ? "bg-[#00a884] text-[#111b21]"
-                        : "text-[#8696a0] hover:text-[#e9edef]"
+                        ? "bg-[var(--wa-accent)] text-[var(--wa-panel)]"
+                        : "text-[var(--wa-muted)] hover:text-[var(--wa-text)]"
                     }`}>
                     <tab.icon className="w-3.5 h-3.5" />
                     {tab.label}
                     <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${
-                      sectionTab === tab.key ? "bg-black/10" : "bg-[#222d34] text-[#8696a0]"
+                      sectionTab === tab.key ? "bg-black/10" : "bg-[hsl(var(--border))] text-[var(--wa-muted)]"
                     }`}>{tab.count}</span>
                   </button>
                 ))}
               </div>
 
+              <select aria-label="تصفية حسب المتابعة" value={workFilter} onChange={e => setWorkFilter(e.target.value)} className="mb-2 w-full rounded-lg border bg-background px-3 py-2 text-xs">
+                <option value="all">جميع حالات المتابعة</option><option value="new">جديدة</option><option value="in_progress">قيد المتابعة</option><option value="closed">مغلقة</option><option value="unassigned">غير مسندة</option>
+              </select>
               {/* Search */}
               <div className="relative">
-                <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#8696a0]" />
+                <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--wa-muted)]" />
                 <input type="text" placeholder="بحث أو البدء بمحادثة جديدة" value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pr-10 pl-4 py-2 rounded-lg bg-[#202c33] text-sm text-[#e9edef] placeholder:text-[#8696a0] focus:outline-none focus:ring-1 focus:ring-[#00a884]/40" />
+                  className="w-full pr-10 pl-4 py-2 rounded-lg bg-[var(--wa-elevated)] text-sm text-[var(--wa-text)] placeholder:text-[var(--wa-muted)] focus:outline-none focus:ring-1 focus:ring-[var(--wa-accent)]/40" />
                 {searchQuery && (
-                  <button onClick={() => setSearchQuery("")} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8696a0] hover:text-[#e9edef]">
+                  <button onClick={() => setSearchQuery("")} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--wa-muted)] hover:text-[var(--wa-text)]">
                     <X className="w-4 h-4" />
                   </button>
                 )}
@@ -1892,7 +1147,7 @@ export default function ConversationsPage() {
                         )}
                       </div>
                       <div className="pt-2 border-t border-white/5">
-                        <p className="text-[10px] text-[#8696a0] mb-1.5">تنزيل الجودة الكاملة تلقائياً (بدون ضغط)</p>
+                        <p className="text-[10px] text-[var(--wa-muted)] mb-1.5">تنزيل الجودة الكاملة تلقائياً (بدون ضغط)</p>
                         <div className="grid grid-cols-2 gap-1.5">
                           {([
                             { key: "images" as const, label: "صور" },
@@ -1900,7 +1155,7 @@ export default function ConversationsPage() {
                             { key: "audio" as const, label: "صوت" },
                             { key: "documents" as const, label: "مستندات" },
                           ]).map((item) => (
-                            <label key={item.key} className="flex items-center gap-2 text-[11px] text-[#e9edef] bg-[#0b141a] rounded-lg px-2 py-1.5 cursor-pointer">
+                            <label key={item.key} className="flex items-center gap-2 text-[11px] text-[var(--wa-text)] bg-[var(--wa-bg)] rounded-lg px-2 py-1.5 cursor-pointer">
                               <input
                                 type="checkbox"
                                 checked={mediaAutoDl[item.key]}
@@ -1909,7 +1164,7 @@ export default function ConversationsPage() {
                                   setMediaAutoDl(next);
                                   setMediaSettings(next);
                                 }}
-                                className="accent-[#00a884]"
+                                className="accent-[var(--wa-accent)]"
                               />
                               {item.label}
                             </label>
@@ -1951,7 +1206,7 @@ export default function ConversationsPage() {
             </div>
           )}
             {/* Stats bar */}
-            <div className="px-3 py-2 border-t border-[#222d34] bg-[#111b21] flex items-center justify-between text-[11px] text-[#567075]">
+            <div className="px-3 py-2 border-t border-[hsl(var(--border))] bg-[var(--wa-panel)] flex items-center justify-between text-[11px] text-[#567075]">
               <span>{filteredConversations.length} محادثة {sectionTab === "people" ? "(أشخاص)" : sectionTab === "groups" ? "(مجموعات)" : ""}</span>
               <span className="flex items-center gap-1">
                 <div className={`w-1.5 h-1.5 rounded-full ${wsConnected ? "bg-[#25d366]" : "bg-red-400"}`} />
@@ -1963,7 +1218,7 @@ export default function ConversationsPage() {
           {/* ════════════════════════════════════ */}
           {/* RIGHT PANEL: Chat Messages           */}
           {/* ════════════════════════════════════ */}
-          <div className={`flex-1 flex flex-col bg-[#0b141a] ${!selectedPhone ? "hidden md:flex" : "flex"} relative`}
+          <div className={`flex-1 flex flex-col bg-[var(--wa-bg)] ${!selectedPhone ? "hidden lg:flex" : "flex"} relative`}
             onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
 
             {/* Feature 8: Drop zone overlay */}
@@ -1985,21 +1240,21 @@ export default function ConversationsPage() {
             ) : (
               <>
                 {/* Chat Header */}
-                <div className="px-4 py-2.5 border-b border-[#222d34] bg-[#202c33] flex items-center gap-3">
-                  <button onClick={() => setSelectedPhone(null)} className="md:hidden p-2 rounded-lg hover:bg-white/5 text-[#aebac1]">
+                <div className="px-4 py-2.5 border-b border-[hsl(var(--border))] bg-[var(--wa-elevated)] flex items-center gap-3">
+                  <button onClick={() => setSelectedPhone(null)} aria-label="العودة إلى قائمة المحادثات" className="lg:hidden p-2 rounded-lg hover:bg-white/5 text-[#aebac1]">
                     <ChevronRight className="w-5 h-5" />
                   </button>
                   <div className={`w-10 h-10 rounded-full flex items-center justify-center cursor-pointer ${
-                    selectedConversation.isGroup ? "bg-[#00a884]/25 text-[#00a884]" : "bg-[#6b7c85]/30 text-[#e9edef]"
+                    selectedConversation.isGroup ? "bg-[var(--wa-accent)]/25 text-[var(--wa-accent)]" : "bg-[#6b7c85]/30 text-[var(--wa-text)]"
                   }`} onClick={() => setShowContactInfo(!showContactInfo)}>
                     {selectedConversation.isGroup ? <Users className="w-5 h-5" /> : <User className="w-5 h-5" />}
                   </div>
                   <div className="flex-1 min-w-0 cursor-pointer" onClick={() => setShowContactInfo(!showContactInfo)}>
-                    <h3 className="font-medium text-[#e9edef] text-[15px] truncate">{selectedConversation.name}</h3>
-                    <p className="text-[12px] text-[#8696a0] truncate">
+                    <h3 className="font-medium text-[var(--wa-text)] text-[15px] truncate">{selectedConversation.name}</h3>
+                    <p className="text-[12px] text-[var(--wa-muted)] truncate">
                       {selectedConversation.isGroup ? "مجموعة" : (showPhoneNumbers ? selectedConversation.phone : "اضغط لعرض معلومات الاتصال")}
                       {typingPhones.has(selectedConversation.phone) && (
-                        <span className="text-[#00a884] mr-2"> • يكتب...</span>
+                        <span className="text-[var(--wa-accent)] mr-2"> • يكتب...</span>
                       )}
                     </p>
                   </div>
@@ -2151,7 +1406,8 @@ export default function ConversationsPage() {
                   )}
                 </AnimatePresence>
 
-                <div className="flex flex-1 overflow-hidden">
+                <ConversationControls id={selectedConversation.phone} />
+                <div className="relative flex flex-1 overflow-hidden">
                   {/* Messages Area */}
                   <div className="flex-1 flex flex-col relative">
                     <div
@@ -2159,7 +1415,7 @@ export default function ConversationsPage() {
                       onScroll={handleChatScroll}
                       className="flex-1 overflow-y-auto px-4 py-3 space-y-1 relative"
                       style={{
-                        backgroundColor: "#0b141a",
+                        backgroundColor: "var(--wa-bg)",
                         backgroundImage:
                           "url(\"data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23ffffff' fill-opacity='0.02'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E\")",
                       }}
@@ -2194,7 +1450,7 @@ export default function ConversationsPage() {
                               <div key={msg.id || idx} id={`msg-${msg.id}`}>
                                 {showDateSep && (
                                   <div className="flex items-center justify-center my-3">
-                                    <div className="px-3 py-1 rounded-lg bg-[#182229] text-[12px] text-[#8696a0] shadow-sm">
+                                    <div className="px-3 py-1 rounded-lg bg-[#182229] text-[12px] text-[var(--wa-muted)] shadow-sm">
                                       {(() => {
                                         try {
                                           const d = new Date(msg.createdAt);
@@ -2209,22 +1465,22 @@ export default function ConversationsPage() {
 
                                 <div
                                   className={`flex ${isOutbound ? "justify-start" : "justify-end"} mb-1 group/msg ${
-                                    isSelected ? "bg-[#00a884]/10 rounded-lg -mx-1 px-1" : ""
-                                  } ${isCurrentSearchResult ? "ring-1 ring-[#00a884]/50 rounded-lg" : ""}`}
+                                    isSelected ? "bg-[var(--wa-accent)]/10 rounded-lg -mx-1 px-1" : ""
+                                  } ${isCurrentSearchResult ? "ring-1 ring-[var(--wa-accent)]/50 rounded-lg" : ""}`}
                                   onContextMenu={(e) => handleContextMenu(e, msg)}
                                   onClick={() => multiSelectMode && toggleMessageSelect(msg.id)}>
                                   {multiSelectMode && (
                                     <div className="flex items-center mr-2 flex-shrink-0">
                                       {isSelected
-                                        ? <CheckSquare className="w-4 h-4 text-[#00a884]" />
-                                        : <Square className="w-4 h-4 text-[#8696a0]" />}
+                                        ? <CheckSquare className="w-4 h-4 text-[var(--wa-accent)]" />
+                                        : <Square className="w-4 h-4 text-[var(--wa-muted)]" />}
                                     </div>
                                   )}
                                   <div className="max-w-[75%] relative">
                                     <div className={`rounded-lg px-2.5 py-1.5 relative shadow-sm ${
                                       isOutbound
-                                        ? `bg-[#005c4b] text-[#e9edef] ${isFailed ? "ring-1 ring-red-500/50" : ""}`
-                                        : "bg-[#202c33] text-[#e9edef]"
+                                        ? `bg-[var(--wa-bubble-out)] text-[var(--wa-text)] ${isFailed ? "ring-1 ring-red-500/50" : ""}`
+                                        : "bg-[var(--wa-elevated)] text-[var(--wa-text)]"
                                     } ${isSearchMatch ? "ring-1 ring-yellow-400/40" : ""}`}>
                                       {selectedConversation.isGroup && !isOutbound && msg.senderName && (
                                         <p className="text-[12px] text-[#53bdeb] font-medium mb-0.5">{msg.senderName}</p>
@@ -2291,7 +1547,7 @@ export default function ConversationsPage() {
                                           <>
                                             {/* Media preview */}
                                             <MediaPreview metadata={msg.metadata} messageType={msg.messageType} messageId={msg.messageId} content={msg.content} onImageClick={(url) => setLightboxUrl(url)} />
-                                            <p className="text-[14.2px] text-[#e9edef] leading-[1.4] whitespace-pre-wrap break-words">
+                                            <p className="text-[14.2px] text-[var(--wa-text)] leading-[1.4] whitespace-pre-wrap break-words">
                                               {chatSearchQuery && msg.content ? (() => {
                                                 const displayContent = cleanMessageContent(msg.content);
                                                 const q = chatSearchQuery.toLowerCase();
@@ -2300,7 +1556,7 @@ export default function ConversationsPage() {
                                                 return (
                                                   <>
                                                     {displayContent.slice(0, idx2)}
-                                                    <mark className="bg-yellow-400/30 text-[#e9edef] rounded px-0.5">{displayContent.slice(idx2, idx2 + chatSearchQuery.length)}</mark>
+                                                    <mark className="bg-yellow-400/30 text-[var(--wa-text)] rounded px-0.5">{displayContent.slice(idx2, idx2 + chatSearchQuery.length)}</mark>
                                                     {displayContent.slice(idx2 + chatSearchQuery.length)}
                                                   </>
                                                 );
@@ -2447,11 +1703,12 @@ export default function ConversationsPage() {
                   <AnimatePresence>
                     {showContactInfo && selectedConversation && (
                       <ContactInfoPanel
+                        key={selectedConversation.phone}
                         conversation={selectedConversation}
                         onClose={() => setShowContactInfo(false)}
                         showPhoneNumbers={showPhoneNumbers}
                         notes={contactNotes[selectedConversation.phone] || ""}
-                        onSaveNote={(note) => { saveContactNote(selectedConversation.phone, note); toast({ title: "تم حفظ الملاحظة ✓" }); }}
+                        onSaveNote={(note) => saveContactNote(selectedConversation.phone, note)}
                       />
                     )}
                   </AnimatePresence>
@@ -2511,6 +1768,8 @@ export default function ConversationsPage() {
                 </AnimatePresence>
 
                 {/* Message Input */}
+                {!canManage && <p className="px-4 py-2 text-xs text-muted-foreground">حسابك يسمح بعرض المحادثات فقط.</p>}
+                <fieldset disabled={!canManage} className="contents">
                 <div className="px-4 py-3 border-t border-white/5 bg-card/30 relative">
                   {/* Feature 5: Quick Replies Panel */}
                   <AnimatePresence>
@@ -2577,6 +1836,7 @@ export default function ConversationsPage() {
                     </button>
                   </div>
                 </div>
+                </fieldset>
               </>
             )}
           </div>

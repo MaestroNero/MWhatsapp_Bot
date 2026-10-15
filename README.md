@@ -1,4 +1,4 @@
-# 🚀 NexusFlow - Chat Enhancement System
+# 🚀 WMNBot - Chat Enhancement System
 
 نظام متكامل لإدارة المحادثات والردود التلقائية عبر WhatsApp و Telegram مع ذكاء اصطناعي متقدم.
 
@@ -24,7 +24,7 @@
 
 ## 🌟 نظرة عامة
 
-**NexusFlow** هو نظام شامل لإدارة المحادثات يجمع بين:
+**WMNBot** هو نظام شامل لإدارة المحادثات يجمع بين:
 
 | الرمز | الوصف |
 |-------|-------|
@@ -42,7 +42,36 @@
 
 ## ✨ الميزات الرئيسية
 
-### 🤖 بوت Telegram المتطور (v2.1)
+### 📥 صندوق الوارد الموحد والقنوات
+
+كل القنوات تمر على نفس المحرك (`server/message-pipeline.ts`): جهة الاتصال، الحظر، الكلمات المحظورة، التحويل لموظف، التدفقات، قواعد الرد، الذكاء الاصطناعي، ثم الرد عبر نفس القناة.
+
+| القناة | طريقة الربط | المفتاح في جهات الاتصال |
+|---|---|---|
+| واتساب | رمز QR من صفحة «اتصال واتساب» | رقم الهاتف |
+| تليجرام | العملاء يراسلون البوت في محادثة خاصة (غير المشرفين) | `tg:<chat id>` |
+| ماسنجر | صفحة «القنوات» ← رمز الصفحة + سر التطبيق | `fb:<PSID>` |
+| إنستقرام | حساب احترافي مرتبط بنفس الصفحة | `ig:<IGSID>` |
+
+**ربط ميتا (ماسنجر + إنستقرام):**
+1. أنشئ تطبيقاً في [Meta for Developers](https://developers.facebook.com/apps) وأضف منتجي Messenger وInstagram.
+2. من صفحة «القنوات» الصق رمز وصول الصفحة وسر التطبيق، ثم احفظ.
+3. انسخ «رابط الاستقبال» و«رمز التحقق» إلى إعداد Webhooks في ميتا واشترك في `messages` و`messaging_postbacks`.
+4. للاستخدام العام يحتاج التطبيق مراجعة ميتا (App Review) لصلاحيات الرسائل.
+
+**واتساب الرسمي (Cloud API):** يعمل بجانب رقم QR كقناة مستقلة (`wa:<رقم>`). من صفحة «القنوات» أدخل Phone number ID ورمز وصول دائم، وانسخ رابط `/api/channels/whatsapp-cloud/webhook` ورمز التحقق إلى إعداد WhatsApp في ميتا. الرد الحر متاح خلال 24 ساعة من آخر رسالة للعميل.
+
+### النشر على المنصات
+صفحة «النشر على المنصات» تنشر منشوراً واحداً على صفحة فيسبوك وإنستقرام (يتطلب صورة برابط عام) وقناة تليجرام (البوت مشرف في القناة)، فوراً أو بجدولة. المجدول يُفحص كل 30 ثانية؛ كل وجهة تُحفظ نتيجتها على حدة، وإعادة المحاولة تشمل الفاشلة فقط. جدول `social_posts` يُنشأ تلقائياً.
+
+### ملف العميل والطلبات
+لوحة جانبية في صندوق الوارد تعرض بيانات العميل وطلباته من أي قناة. ردود التدفقات (موافقة الطلب، إرسال صورة) تصل للعميل عبر قناته نفسها.
+
+جدول `channel_connections` يُنشأ تلقائياً عند تشغيل الخادم (أو يدوياً: `migrations/add_channel_connections.sql`).
+
+**واجهات API:** `GET /api/channels` · `GET|PUT /api/channels/meta` · `GET|POST /api/channels/meta/webhook` · `GET /api/inbox/conversations` · `GET /api/inbox/conversations/:id/messages` · `POST /api/inbox/conversations/:id/reply` · `GET /api/inbox/volume` · `GET /api/inbox/analytics` · `GET /api/inbox/conversations/:id/profile` · `GET|PUT /api/channels/whatsapp-cloud` · `GET|POST /api/channels/whatsapp-cloud/webhook` · `GET|POST /api/posts` · `POST /api/posts/:id/retry` · `POST /api/posts/:id/publish-now` · `DELETE /api/posts/:id` · `GET|PUT /api/posts/settings`
+
+## 🤖 بوت Telegram المتطور (v2.1)
 - ✅ **18+ أمر** للتحكم الكامل بالنظام من Telegram
 - ✅ **توجيه رسائل تلقائي** بناءً على كلمات مفتاحية من WhatsApp → Telegram
 - ✅ **أزرار Reply Keyboard و Inline Keyboards** تفاعلية
@@ -313,5 +342,5 @@ MIT License
 
 <div align="center">
   <b>Made with ❤️ by Maestro Nero</b><br>
-  <sub>NexusFlow v2.1 — WhatsApp + Telegram + AI</sub>
+  <sub>WMNBot v2.1 — WhatsApp + Telegram + AI</sub>
 </div>

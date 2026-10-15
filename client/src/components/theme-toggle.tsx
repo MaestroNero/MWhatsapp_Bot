@@ -4,45 +4,35 @@
 
 import { Moon, Sun, Monitor } from "lucide-react";
 import { useTheme } from "@/lib/theme-provider";
+import { cn } from "@/lib/utils";
+
+const options = [
+  { value: "light", label: "فاتح", icon: Sun },
+  { value: "dark", label: "داكن", icon: Moon },
+  { value: "system", label: "حسب الجهاز", icon: Monitor },
+] as const;
 
 export function ThemeToggle() {
-  const { theme, setTheme, resolvedTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
 
   return (
-    <div className="flex items-center gap-1 bg-input rounded-lg p-1">
-      <button
-        onClick={() => setTheme("light")}
-        className={`p-2 rounded-md transition-colors ${
-          theme === "light"
-            ? "bg-primary text-primary-foreground"
-            : "hover:bg-accent text-muted-foreground"
-        }`}
-        title="فاتح"
-      >
-        <Sun className="w-4 h-4" />
-      </button>
-      <button
-        onClick={() => setTheme("dark")}
-        className={`p-2 rounded-md transition-colors ${
-          theme === "dark"
-            ? "bg-primary text-primary-foreground"
-            : "hover:bg-accent text-muted-foreground"
-        }`}
-        title="داكن"
-      >
-        <Moon className="w-4 h-4" />
-      </button>
-      <button
-        onClick={() => setTheme("system")}
-        className={`p-2 rounded-md transition-colors ${
-          theme === "system"
-            ? "bg-primary text-primary-foreground"
-            : "hover:bg-accent text-muted-foreground"
-        }`}
-        title="تلقائي"
-      >
-        <Monitor className="w-4 h-4" />
-      </button>
+    <div className="flex items-center gap-0.5 rounded-lg bg-muted p-0.5" role="radiogroup" aria-label="المظهر">
+      {options.map(({ value, label, icon: Icon }) => (
+        <button
+          key={value}
+          role="radio"
+          aria-checked={theme === value}
+          onClick={() => setTheme(value)}
+          title={label}
+          aria-label={label}
+          className={cn(
+            "rounded-md p-1.5 transition-colors",
+            theme === value ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <Icon className="h-4 w-4" />
+        </button>
+      ))}
     </div>
   );
 }

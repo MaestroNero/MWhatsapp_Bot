@@ -241,7 +241,7 @@ export function WhatsAppProvider({ children }: { children: ReactNode }) {
   // Initialize when user logs in, reset when user logs out
   useEffect(() => {
     // User logged out or not authenticated yet
-    if (!user) {
+    if (!user || user.role === "viewer") {
       cleanup();
       setStatus(defaultStatus);
       lastUserId.current = null;

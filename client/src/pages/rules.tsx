@@ -1,3 +1,7 @@
+import { MoreActions } from "@/components/more-actions";
+import { useFormDraft } from "@/hooks/use-form-draft";
+import { ResourceError } from "@/components/resource-state";
+import { usePermissions } from "@/hooks/use-permissions";
 import { useState, useRef, useMemo, useCallback, useEffect } from "react";
 import { Layout } from "@/components/layout";
 import { useRules, useRuleMutations, useTemplates, useBotSettings, useUpdateBotSettings, useContacts } from "@/hooks/use-api";
@@ -210,7 +214,9 @@ function ToggleSwitch({ checked, onChange, disabled }: { checked: boolean; onCha
 // MAIN COMPONENT
 // ═══════════════════════════════════════════
 export default function RulesPage() {
-  const { data: rules = [], isLoading } = useRules();
+  const { canAdmin, canManage } = usePermissions();
+
+  const { data: rules = [], isLoading, isError, refetch } = useRules();
   const { data: templates = [] } = useTemplates();
   const { data: botSettings } = useBotSettings();
   const updateBotSettings = useUpdateBotSettings();
@@ -599,6 +605,9 @@ export default function RulesPage() {
   // RENDER
   // ═══════════════════════════════════════════
 
+  const closeDraft = useFormDraft(showModal, form, () => setShowModal(false));
+  if (isError) return <Layout><ResourceError retry={() => { void refetch(); }} /></Layout>;
+
   return (
     <Layout>
       <div className="space-y-5">
@@ -618,11 +627,11 @@ export default function RulesPage() {
             <button onClick={handleExport} className="bg-white/5 border border-white/10 text-sm px-3 py-2 rounded-xl flex items-center gap-2 hover:bg-white/10 transition-all hover:border-white/20">
               <Download className="w-4 h-4" /> تصدير
             </button>
-            <button onClick={() => importRef.current?.click()} className="bg-white/5 border border-white/10 text-sm px-3 py-2 rounded-xl flex items-center gap-2 hover:bg-white/10 transition-all hover:border-white/20">
+            <button onClick={() => importRef.current?.click()} className="bg-white/5 border border-white/10 text-sm px-3 py-2 rounded-xl flex items-center gap-2 hover:bg-white/10 transition-all hover:border-white/20" disabled={!canAdmin}>
               <Upload className="w-4 h-4" /> استيراد
             </button>
             <input ref={importRef} type="file" accept=".json" className="hidden" onChange={handleImport} />
-            <button onClick={openNew} className="bg-primary text-primary-foreground px-4 py-2 rounded-xl flex items-center gap-2 hover:bg-primary/90 shadow-lg shadow-primary/20 transition-all hover:shadow-primary/30">
+            <button onClick={openNew} className="bg-primary text-primary-foreground px-4 py-2 rounded-xl flex items-center gap-2 hover:bg-primary/90 shadow-lg shadow-primary/20 transition-all hover:shadow-primary/30" disabled={!canAdmin}>
               <Plus className="w-4 h-4" /> إضافة قاعدة
             </button>
           </div>
@@ -676,13 +685,13 @@ export default function RulesPage() {
                 step={500}
                 value={globalDelay !== null ? globalDelay : currentGlobalDelay}
                 onChange={e => setGlobalDelay(Number(e.target.value))}
-                className="w-32 bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-center focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all"
+                className="w-32 bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-center focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all" disabled={!canAdmin}
               />
               <span className="text-sm text-muted-foreground">ميلي ثانية ({((globalDelay !== null ? globalDelay : currentGlobalDelay) / 1000).toFixed(1)} ثانية)</span>
               {globalDelay !== null && globalDelay !== currentGlobalDelay && (
                 <button
                   onClick={handleGlobalDelaySave}
-                  disabled={updateBotSettings.isPending}
+                  disabled={!canAdmin || (updateBotSettings.isPending)}
                   className="bg-primary text-primary-foreground px-4 py-2 rounded-lg text-sm hover:bg-primary/90 transition-colors"
                 >
                   {updateBotSettings.isPending ? "جاري الحفظ..." : "حفظ"}
@@ -694,7 +703,7 @@ export default function RulesPage() {
                 <button
                   key={ms}
                   onClick={() => setGlobalDelay(ms)}
-                  className={`text-xs px-2 py-1 rounded transition-colors ${(globalDelay !== null ? globalDelay : currentGlobalDelay) === ms ? "bg-primary/30 text-primary" : "bg-white/5 hover:bg-white/10"}`}
+                  className={`text-xs px-2 py-1 rounded transition-colors ${(globalDelay !== null ? globalDelay : currentGlobalDelay) === ms ? "bg-primary/30 text-primary" : "bg-white/5 hover:bg-white/10"}`} disabled={!canAdmin}
                 >
                   {ms === 0 ? "فوري" : `${ms / 1000}s`}
                 </button>
@@ -742,6 +751,7 @@ export default function RulesPage() {
                   className="mt-3 overflow-hidden"
                 >
                   <div className="p-3 bg-black/20 rounded-lg text-sm border border-white/5">
+                    {testResult.explanation && <p className="mb-2 text-muted-foreground">{testResult.explanation}</p>}
                     {testResult.keywordMatch?.matched ? (
                       <div>
                         <p className="text-green-400 flex items-center gap-1">✓ تطابق مع القاعدة: <strong>{testResult.keywordMatch.rule?.name}</strong></p>
@@ -753,7 +763,7 @@ export default function RulesPage() {
                     ) : testResult.blockedWords?.blocked ? (
                       <p className="text-red-400">✗ كلمة محظورة: {testResult.blockedWords.word}</p>
                     ) : (
-                      <p className="text-yellow-400">→ سيتم استخدام AI للرد</p>
+                      <p className="text-yellow-400">لم تتطابق قاعدة؛ قد يُستخدم الذكاء الاصطناعي حسب الإعدادات</p>
                     )}
                   </div>
                 </motion.div>
@@ -929,16 +939,16 @@ export default function RulesPage() {
                     تم تحديد <span className="text-primary">{selectedRules.size}</span> قاعدة
                   </span>
                   <div className="flex items-center gap-2 mr-auto">
-                    <button onClick={handleBulkActivate} className="text-xs bg-emerald-500/20 text-emerald-400 px-3 py-1.5 rounded-lg hover:bg-emerald-500/30 transition-colors flex items-center gap-1">
+                    <button onClick={handleBulkActivate} className="text-xs bg-emerald-500/20 text-emerald-400 px-3 py-1.5 rounded-lg hover:bg-emerald-500/30 transition-colors flex items-center gap-1" disabled={!canAdmin}>
                       <Power className="w-3 h-3" /> تفعيل
                     </button>
-                    <button onClick={handleBulkDeactivate} className="text-xs bg-gray-500/20 text-gray-400 px-3 py-1.5 rounded-lg hover:bg-gray-500/30 transition-colors flex items-center gap-1">
+                    <button onClick={handleBulkDeactivate} className="text-xs bg-gray-500/20 text-gray-400 px-3 py-1.5 rounded-lg hover:bg-gray-500/30 transition-colors flex items-center gap-1" disabled={!canAdmin}>
                       <PowerOff className="w-3 h-3" /> تعطيل
                     </button>
-                    <button onClick={handleBulkExport} className="text-xs bg-blue-500/20 text-blue-400 px-3 py-1.5 rounded-lg hover:bg-blue-500/30 transition-colors flex items-center gap-1">
+                    <button onClick={handleBulkExport} className="text-xs bg-blue-500/20 text-blue-400 px-3 py-1.5 rounded-lg hover:bg-blue-500/30 transition-colors flex items-center gap-1" disabled={!canAdmin}>
                       <Download className="w-3 h-3" /> تصدير المحدد
                     </button>
-                    <button onClick={handleBulkDelete} className="text-xs bg-red-500/20 text-red-400 px-3 py-1.5 rounded-lg hover:bg-red-500/30 transition-colors flex items-center gap-1">
+                    <button onClick={handleBulkDelete} className="text-xs bg-red-500/20 text-red-400 px-3 py-1.5 rounded-lg hover:bg-red-500/30 transition-colors flex items-center gap-1" disabled={!canAdmin}>
                       <Trash2 className="w-3 h-3" /> حذف
                     </button>
                   </div>
@@ -980,10 +990,10 @@ export default function RulesPage() {
                   أنشئ قاعدتك الأولى للرد التلقائي على الرسائل الواردة. يمكنك تحديد الكلمات المفتاحية والإجراء المطلوب.
                 </p>
                 <div className="flex items-center justify-center gap-3">
-                  <button onClick={openNew} className="bg-primary text-primary-foreground px-6 py-2.5 rounded-xl flex items-center gap-2 hover:bg-primary/90 shadow-lg shadow-primary/20 transition-all">
+                  <button onClick={openNew} className="bg-primary text-primary-foreground px-6 py-2.5 rounded-xl flex items-center gap-2 hover:bg-primary/90 shadow-lg shadow-primary/20 transition-all" disabled={!canAdmin}>
                     <Plus className="w-4 h-4" /> إنشاء قاعدة جديدة
                   </button>
-                  <button onClick={() => importRef.current?.click()} className="bg-white/5 border border-white/10 px-4 py-2.5 rounded-xl flex items-center gap-2 hover:bg-white/10 text-sm transition-all">
+                  <button onClick={() => importRef.current?.click()} className="bg-white/5 border border-white/10 px-4 py-2.5 rounded-xl flex items-center gap-2 hover:bg-white/10 text-sm transition-all" disabled={!canAdmin}>
                     <Upload className="w-4 h-4" /> استيراد قواعد
                   </button>
                 </div>
@@ -1066,16 +1076,14 @@ export default function RulesPage() {
                           <span className="text-xs text-muted-foreground px-2 flex items-center gap-1">
                             <BarChart3 className="w-3 h-3" /> {rule.hitCount || 0}
                           </span>
-                          <button onClick={() => resetHits.mutate(rule.id)} className="p-1.5 hover:bg-white/10 rounded-lg transition-colors" title="إعادة تعيين العداد">
-                            <RotateCcw className="w-3.5 h-3.5" />
-                          </button>
-                          <button onClick={() => clone.mutate(rule.id)} className="p-1.5 hover:bg-white/10 rounded-lg transition-colors" title="نسخ القاعدة">
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
-                          <button onClick={() => openEdit(rule)} className="p-1.5 hover:bg-white/10 rounded-lg transition-colors" title="تعديل">
+                          <MoreActions items={[
+                            { label: "نسخ القاعدة", disabled: !canAdmin || clone.isPending, run: () => clone.mutate(rule.id) },
+                            { label: "إعادة تعيين العداد", disabled: !canAdmin || resetHits.isPending, run: () => resetHits.mutate(rule.id) },
+                          ]} />
+                          <button onClick={() => openEdit(rule)} className="p-1.5 hover:bg-white/10 rounded-lg transition-colors" title="تعديل" disabled={!canAdmin}>
                             <Edit className="w-3.5 h-3.5" />
                           </button>
-                          <button onClick={() => handleDeleteRule(rule)} className="p-1.5 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors" title="حذف">
+                          <button onClick={() => handleDeleteRule(rule)} className="p-1.5 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors" title="حذف" disabled={!canAdmin}>
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                           <button onClick={() => setExpandedRule(expandedRule === rule.id ? null : rule.id)} className="p-1.5 hover:bg-white/10 rounded-lg transition-colors">
@@ -1167,13 +1175,13 @@ export default function RulesPage() {
                           />
                         </div>
                         <div className="flex items-center gap-0.5">
-                          <button onClick={() => clone.mutate(rule.id)} className="p-1 hover:bg-white/10 rounded transition-colors">
+                          <button onClick={() => clone.mutate(rule.id)} className="p-1 hover:bg-white/10 rounded transition-colors" disabled={!canAdmin}>
                             <Copy className="w-3 h-3" />
                           </button>
-                          <button onClick={() => openEdit(rule)} className="p-1 hover:bg-white/10 rounded transition-colors">
+                          <button onClick={() => openEdit(rule)} className="p-1 hover:bg-white/10 rounded transition-colors" disabled={!canAdmin}>
                             <Edit className="w-3 h-3" />
                           </button>
-                          <button onClick={() => handleDeleteRule(rule)} className="p-1 hover:bg-red-500/20 text-red-400 rounded transition-colors">
+                          <button onClick={() => handleDeleteRule(rule)} className="p-1 hover:bg-red-500/20 text-red-400 rounded transition-colors" disabled={!canAdmin}>
                             <Trash2 className="w-3 h-3" />
                           </button>
                         </div>
@@ -1214,7 +1222,7 @@ export default function RulesPage() {
         {/* ═══════════════════════════════════════════ */}
         <AnimatePresence>
           {showModal && (
-            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={e => { if (e.target === e.currentTarget) setShowModal(false); }}>
+            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={e => { if (e.target === e.currentTarget) void closeDraft(); }}>
               <motion.div
                 initial={{ scale: 0.95, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
@@ -1227,7 +1235,7 @@ export default function RulesPage() {
                     {editing ? <Edit className="w-4 h-4 text-primary" /> : <Plus className="w-4 h-4 text-primary" />}
                     {editing ? "تعديل القاعدة" : "قاعدة جديدة"}
                   </h3>
-                  <button onClick={() => setShowModal(false)} className="p-1 hover:bg-white/10 rounded-lg transition-colors">
+                  <button onClick={() => void closeDraft()} className="p-1 hover:bg-white/10 rounded-lg transition-colors">
                     <X className="w-5 h-5" />
                   </button>
                 </div>

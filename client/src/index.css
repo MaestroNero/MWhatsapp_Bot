@@ -1,75 +1,121 @@
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,300..800;1,300..800&family=JetBrains+Mono:wght@400;500;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Readex+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
-  /* Light Mode */
+  /* WMNBot design tokens
+     ink #16183A · saffron #F2A93B · paper #F4F5F9 · line #E2E4EE · slate #5D6283
+     Channel colors (shared/channels.ts) identify platforms and are never used as decoration. */
   :root {
-    --font-sans: 'Plus Jakarta Sans', sans-serif;
+    --font-sans: 'IBM Plex Sans Arabic', Tahoma, sans-serif;
+    --font-display: 'Readex Pro', 'IBM Plex Sans Arabic', sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
 
-    --background: 0 0% 98%;
-    --foreground: 0 0% 9%;
+    --background: 228 33% 97%;
+    --foreground: 236 44% 16%;
 
     --card: 0 0% 100%;
-    --card-foreground: 0 0% 9%;
+    --card-foreground: 236 44% 16%;
+    --card-border: 230 25% 90%;
 
     --popover: 0 0% 100%;
-    --popover-foreground: 0 0% 9%;
+    --popover-foreground: 236 44% 16%;
 
-    --primary: 190 90% 40%;
-    --primary-foreground: 0 0% 100%;
+    --primary: 37 88% 59%;
+    --primary-foreground: 236 44% 14%;
 
-    --secondary: 0 0% 94%;
-    --secondary-foreground: 0 0% 9%;
+    --secondary: 230 30% 94%;
+    --secondary-foreground: 236 44% 16%;
 
-    --muted: 0 0% 94%;
-    --muted-foreground: 0 0% 45%;
+    --muted: 230 30% 95%;
+    --muted-foreground: 231 16% 44%;
 
-    --accent: 0 0% 94%;
-    --accent-foreground: 0 0% 9%;
+    --accent: 230 33% 94%;
+    --accent-foreground: 236 44% 16%;
 
-    --destructive: 0 84% 55%;
+    --destructive: 0 68% 55%;
     --destructive-foreground: 0 0% 100%;
 
-    --border: 0 0% 88%;
-    --input: 0 0% 88%;
-    --ring: 190 90% 40%;
+    --success: 157 67% 37%;
+    --warning: 33 90% 48%;
+
+    --border: 230 25% 90%;
+    --input: 230 22% 86%;
+    --ring: 37 88% 50%;
+
+    --sidebar: 236 44% 16%;
+    --sidebar-foreground: 230 30% 82%;
+    --sidebar-border: 236 30% 24%;
+    --sidebar-accent: 236 34% 23%;
+    --sidebar-accent-foreground: 0 0% 100%;
+    --sidebar-primary: 37 88% 59%;
+    --sidebar-primary-foreground: 236 44% 14%;
+    --sidebar-ring: 37 88% 59%;
+
+    --chart-1: 37 88% 59%;
+    --chart-2: 236 44% 30%;
+    --chart-3: 157 67% 37%;
+    --chart-4: 200 85% 55%;
+    --chart-5: 340 75% 55%;
 
     --radius: 0.75rem;
+    --wa-bg: #f0f4f5;
+    --wa-panel: #ffffff;
+    --wa-elevated: #edf2f4;
+    --wa-hover: #e1eaed;
+    --wa-accent: #147d78;
+    --wa-accent-deep: #d4eee8;
+    --wa-text: #182e36;
+    --wa-muted: #536c75;
+    --wa-bubble-in: #ffffff;
+    --wa-bubble-out: #d4eee8;
+    --wa-green: #13795b;
   }
 
-  /* Dark Mode */
+  /* Dark mode: night ink surfaces, saffron stays the action color */
   .dark {
-    --background: 0 0% 4%;
-    --foreground: 0 0% 98%;
+    --background: 236 40% 8%;
+    --foreground: 230 40% 94%;
 
-    --card: 0 0% 7%;
-    --card-foreground: 0 0% 98%;
+    --card: 236 36% 12%;
+    --card-foreground: 230 40% 94%;
+    --card-border: 236 26% 20%;
 
-    --popover: 0 0% 7%;
-    --popover-foreground: 0 0% 98%;
+    --popover: 236 36% 12%;
+    --popover-foreground: 230 40% 94%;
 
-    --primary: 190 90% 50%;
-    --primary-foreground: 0 0% 4%;
+    --primary: 38 90% 63%;
+    --primary-foreground: 236 44% 10%;
 
-    --secondary: 0 0% 12%;
-    --secondary-foreground: 0 0% 98%;
+    --secondary: 236 30% 17%;
+    --secondary-foreground: 230 40% 94%;
 
-    --muted: 0 0% 12%;
-    --muted-foreground: 0 0% 60%;
+    --muted: 236 30% 16%;
+    --muted-foreground: 230 15% 66%;
 
-    --accent: 0 0% 15%;
-    --accent-foreground: 0 0% 98%;
+    --accent: 236 30% 18%;
+    --accent-foreground: 230 40% 96%;
 
-    --destructive: 0 84% 60%;
-    --destructive-foreground: 0 0% 98%;
+    --destructive: 0 72% 62%;
+    --destructive-foreground: 0 0% 100%;
 
-    --border: 0 0% 14%;
-    --input: 0 0% 14%;
-    --ring: 190 90% 50%;
+    --success: 157 55% 50%;
+    --warning: 35 92% 58%;
+
+    --border: 236 26% 20%;
+    --input: 236 24% 24%;
+    --ring: 38 90% 63%;
+
+    --sidebar: 236 45% 6%;
+    --sidebar-foreground: 230 25% 76%;
+    --sidebar-border: 236 30% 15%;
+    --sidebar-accent: 236 34% 14%;
+    --sidebar-accent-foreground: 0 0% 100%;
+    --sidebar-primary: 38 90% 63%;
+    --sidebar-primary-foreground: 236 44% 10%;
+    --sidebar-ring: 38 90% 63%;
 
     /* WhatsApp-like inbox tokens (conversations page) */
     --wa-bg: #0b141a;
@@ -85,6 +131,10 @@
     --wa-green: #25d366;
   }
 
+  *, ::before, ::after {
+    border-color: hsl(var(--border));
+  }
+
   body {
     @apply bg-background text-foreground antialiased selection:bg-primary/30 selection:text-primary;
     font-family: var(--font-sans);
@@ -95,7 +145,27 @@
   }
 
   h1, h2, h3, h4, h5, h6 {
-    @apply font-semibold tracking-tight;
+    font-family: var(--font-display);
+    @apply font-semibold;
+    letter-spacing: 0;
+  }
+
+  /* Numbers read as data: same width, display face */
+  .num {
+    font-family: var(--font-display);
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 }
 
@@ -190,3 +260,23 @@ html {
 :root:not(.dark) .border-white\/10 { border-color: rgba(0,0,0,0.1); }
 :root:not(.dark) .divide-white\/5 > :not([hidden]) ~ :not([hidden]) { border-color: rgba(0,0,0,0.08); }
 :root:not(.dark) .hover\:bg-white\/5:hover { background-color: rgba(0,0,0,0.04); }
+
+/* Shared controls and readable Arabic layout. */
+body { line-height: 1.75; }
+h1, h2, h3, h4 { letter-spacing: 0; }
+button, input, textarea, select { font: inherit; }
+button { touch-action: manipulation; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea { accent-color: hsl(var(--primary)); }
+input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: hsl(var(--destructive)); }
+:root:not(.dark) .text-white { color: hsl(var(--foreground)); }
+:root:not(.dark) .text-white\/70 { color: hsl(var(--muted-foreground)); }
+:root:not(.dark) .text-green-400, :root:not(.dark) .text-emerald-400 { color: #13795b; }
+:root:not(.dark) .text-red-400 { color: #b42318; }
+:root:not(.dark) .text-amber-400, :root:not(.dark) .text-yellow-400 { color: #916000; }
+:root:not(.dark) .text-blue-400, :root:not(.dark) .text-cyan-400 { color: #176283; }
+:root:not(.dark) .bg-white\/10 { background-color: rgba(20,45,60,.06); }
+:root:not(.dark) .border-white\/20 { border-color: hsl(var(--border)); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

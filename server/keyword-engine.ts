@@ -23,7 +23,7 @@ setInterval(() => {
   cooldownMap.forEach((ts, key) => {
     if (now - ts > 86400 * 1000) cooldownMap.delete(key);
   });
-}, 10 * 60 * 1000);
+}, 10 * 60 * 1000).unref();
 
 /**
  * Check if a rule is within its scheduled time window
@@ -168,7 +168,8 @@ export async function processKeywordRules(
   platform?: string,
   senderPhone?: string,
   messageType?: string,
-  groupId?: string
+  groupId?: string,
+  dryRun = false
 ): Promise<MatchResult> {
   try {
     const rules = await storage.getActiveKeywordRules();
@@ -245,10 +246,10 @@ export async function processKeywordRules(
       if (matchesRule(content, rule)) {
         console.log(`[Rule:${rule.id}] ✅ MATCHED "${rule.name}" | action:${rule.action} | groupId:${groupId || "private"}`);
         // Set cooldown for this sender
-        if (senderPhone) setCooldown(rule.id, senderPhone);
+        if (!dryRun && senderPhone) setCooldown(rule.id, senderPhone);
 
         // Increment hit count
-        await storage.incrementRuleHitCount(rule.id);
+        if (!dryRun) await storage.incrementRuleHitCount(rule.id);
 
         let response: string | undefined;
         const replyDelay = rule.replyDelay || 0;
@@ -264,7 +265,7 @@ export async function processKeywordRules(
               const template = await storage.getTemplate(rule.templateId);
               if (template) {
                 response = template.content;
-                await storage.incrementTemplateUsage(template.id);
+                if (!dryRun) await storage.incrementTemplateUsage(template.id);
               }
             }
             break;
@@ -311,7 +312,7 @@ export async function processKeywordRules(
  * Check message against blocked words
  */
 export async function checkBlockedWords(
-  content: string
+  content: string, dryRun = false
 ): Promise<{ blocked: boolean; word?: string; severity?: string; action?: string }> {
   try {
     const words = await storage.getActiveBlockedWords();
@@ -336,7 +337,7 @@ export async function checkBlockedWords(
       }
 
       if (matched) {
-        await storage.incrementBlockedWordHitCount(bw.id);
+        if (!dryRun) await storage.incrementBlockedWordHitCount(bw.id);
         return { blocked: true, word: bw.word, severity: bw.severity, action: bw.action };
       }
     }
@@ -352,12 +353,16 @@ export async function checkBlockedWords(
  * Test a message against all rules (for the rule tester in dashboard)
  */
 export async function testMessage(content: string, isGroup = false, platform = "whatsapp") {
-  const blockedResult = await checkBlockedWords(content);
-  const keywordResult = await processKeywordRules(content, isGroup, platform);
+  const blockedResult = await checkBlockedWords(content, true);
+  const keywordResult = blockedResult.blocked ? { matched: false } as MatchResult : await processKeywordRules(content, isGroup, platform, undefined, "text", undefined, true);
 
   return {
     blockedWords: blockedResult,
     keywordMatch: keywordResult,
-    wouldUseAI: !keywordResult.matched || keywordResult.action === "forward_ai",
+    wouldUseAI: !blockedResult.blocked && (!keywordResult.matched || keywordResult.action === "forward_ai"),
+    explanation: blockedResult.blocked ? `أوقفت الحماية الرسالة بسبب: ${blockedResult.word}` : keywordResult.matched
+      ? `اختيرت القاعدة «${keywordResult.rule?.name}» بأولوية ${keywordResult.rule?.priority}، ونوع مطابقة ${keywordResult.rule?.matchType}. تُنفّذ أول قاعدة متطابقة حسب ترتيب الأولوية.`
+      : "لم تتطابق قاعدة نشطة ضمن شروط المنصة والوقت والنطاق. يتوقف استخدام الذكاء الاصطناعي على إعداداته وسلوك البوت.",
+    dryRun: true,
   };
 }

@@ -16,7 +16,7 @@ export function ToggleSwitch({
   return (
     <label
       className={cn(
-        "flex items-center justify-between gap-3 p-4 bg-black/20 rounded-xl border border-white/5 hover:border-white/10 transition-colors cursor-pointer",
+        "flex items-center justify-between gap-3 p-4 bg-card rounded-xl border hover:border-foreground/20 transition-colors cursor-pointer",
         className,
       )}
     >
@@ -37,12 +37,12 @@ export function ToggleSwitch({
         }}
         className={cn(
           "relative w-11 h-6 rounded-full transition-colors flex-shrink-0",
-          checked ? "bg-primary" : "bg-muted",
+          checked ? "bg-primary" : "bg-input",
         )}
       >
         <span
           className={cn(
-            "absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform",
+            "absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-card shadow transition-transform",
             checked && "translate-x-5",
           )}
         />

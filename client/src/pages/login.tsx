@@ -1,7 +1,12 @@
 import { useState } from "react";
-import { useAuth } from "@/lib/auth";
 import { useLocation } from "wouter";
-import { Loader2, Lock, User, Webhook } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { CHANNELS } from "@shared/channels";
+import { useAuth } from "@/lib/auth";
+import { ChannelMark } from "@/components/channel-mark";
+import { Button } from "@/components/ui/button";
+
+const CHANNEL_ORDER = ["whatsapp", "telegram", "messenger", "instagram"] as const;
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -19,77 +24,72 @@ export default function LoginPage() {
       await login(username, password);
       setLocation("/");
     } catch (err: any) {
-      setError(err.message || "فشل تسجيل الدخول");
+      setError(err.message || "اسم المستخدم أو كلمة المرور غير صحيحة.");
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <div dir="rtl" className="min-h-screen bg-background flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-gradient-to-br from-primary/5 via-transparent to-primary/10" />
-      
-      <div className="w-full max-w-md relative">
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 mb-4">
-            <Webhook className="w-8 h-8 text-primary" />
+    <div dir="rtl" className="grid min-h-screen bg-background lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
+      <main className="flex items-center justify-center p-6 sm:p-10">
+        <div className="w-full max-w-sm">
+          <div className="mb-10 flex items-center gap-3">
+            <svg width="40" height="40" viewBox="0 0 36 36" aria-hidden>
+              <rect width="36" height="36" rx="10" fill="hsl(var(--primary))" />
+              <path d="M10 12.5a3.5 3.5 0 0 1 3.5-3.5h9a3.5 3.5 0 0 1 3.5 3.5v5a3.5 3.5 0 0 1-3.5 3.5H16l-4 3v-3.4a3.5 3.5 0 0 1-2-3.1z" fill="#16183A" />
+            </svg>
+            <span className="font-display text-xl font-semibold">WMNBot</span>
           </div>
-          <h1 className="text-3xl font-bold">WMNBot</h1>
-          <p className="text-muted-foreground mt-2">نظام إدارة الرسائل الذكي</p>
+
+          <h1 className="text-[28px] leading-tight">تسجيل الدخول</h1>
+          <p className="mt-2 text-sm text-muted-foreground">ادخل لمتابعة محادثات عملائك من كل القنوات.</p>
+
+          <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-medium">اسم المستخدم</span>
+              <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} required dir="ltr" autoComplete="username" autoFocus
+                className="h-11 w-full rounded-xl border bg-card px-3.5 text-left outline-none transition-colors focus:border-ring" />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-medium">كلمة المرور</span>
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required dir="ltr" autoComplete="current-password"
+                className="h-11 w-full rounded-xl border bg-card px-3.5 text-left outline-none transition-colors focus:border-ring" />
+            </label>
+
+            {error && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
+
+            <Button type="submit" disabled={loading} className="h-11 w-full text-[15px]">
+              {loading ? <Loader2 className="animate-spin" /> : "دخول"}
+            </Button>
+          </form>
         </div>
+      </main>
 
-        <form onSubmit={handleSubmit} className="bg-card/50 backdrop-blur border border-white/10 rounded-2xl p-8 space-y-6">
-          <div className="space-y-2">
-            <label className="text-sm font-medium">اسم المستخدم</label>
-            <div className="relative">
-              <User className="absolute right-3 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                className="w-full bg-black/30 border border-white/10 rounded-xl pr-11 pl-4 py-3 focus:outline-none focus:ring-2 focus:ring-primary/50"
-                placeholder="admin"
-                required
-                dir="ltr"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-sm font-medium">كلمة المرور</label>
-            <div className="relative">
-              <Lock className="absolute right-3 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full bg-black/30 border border-white/10 rounded-xl pr-11 pl-4 py-3 focus:outline-none focus:ring-2 focus:ring-primary/50"
-                placeholder="••••••••"
-                required
-                dir="ltr"
-              />
-            </div>
-          </div>
-
-          {error && (
-            <div className="bg-red-500/10 border border-red-500/20 text-red-400 rounded-xl p-3 text-sm text-center">
-              {error}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold rounded-xl py-3 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-          >
-            {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : "تسجيل الدخول"}
-          </button>
-
-          <p className="text-xs text-muted-foreground text-center">
-            نظام محمي - يرجى إدخال بيانات الدخول
+      <aside className="relative hidden overflow-hidden bg-sidebar p-12 text-sidebar-foreground lg:flex lg:flex-col lg:justify-between" aria-hidden>
+        <div className="flex gap-2">
+          {CHANNEL_ORDER.map(id => <ChannelMark key={id} platform={id} size={40} />)}
+        </div>
+        <div className="max-w-md">
+          <p className="font-display text-[34px] font-semibold leading-[1.35]" style={{ color: "hsl(var(--sidebar-accent-foreground))" }}>
+            رسائل واتساب وتليجرام وماسنجر وإنستقرام في صندوق وارد واحد.
           </p>
-        </form>
-      </div>
+          <p className="mt-4 text-[15px] leading-relaxed opacity-75">
+            نفس قواعد الرد والحماية والتدفقات تعمل على كل قناة، وفريقك يرد من مكان واحد.
+          </p>
+        </div>
+        <ul className="space-y-2.5 text-sm">
+          {[
+            { id: "instagram" as const, name: "ريم", text: "هل يتوفر المقاس M؟" },
+            { id: "whatsapp" as const, name: "خالد", text: "متى يصل الطلب؟" },
+            { id: "telegram" as const, name: "Omar", text: "أريد تعديل الاشتراك" },
+          ].map(row => <li key={row.id} className="flex max-w-sm items-center gap-3 rounded-xl bg-sidebar-accent/70 px-3.5 py-2.5">
+            <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: CHANNELS[row.id].color }} />
+            <span className="font-medium" style={{ color: "hsl(var(--sidebar-accent-foreground))" }}>{row.name}</span>
+            <span className="truncate opacity-70">{row.text}</span>
+          </li>)}
+        </ul>
+      </aside>
     </div>
   );
 }

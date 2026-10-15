@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { ChannelAnalyticsSection } from "@/components/channel-analytics";
 import { Layout } from "@/components/layout";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
@@ -550,6 +551,8 @@ export default function AnalyticsPage() {
             </button>
           </div>
         </header>
+
+        <ChannelAnalyticsSection days={period === "today" ? 1 : period === "7d" ? 7 : 30} />
 
         {/* ── Quick Stats ── */}
         {loadingOverview ? (

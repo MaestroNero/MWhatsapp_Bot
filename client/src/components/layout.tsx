@@ -1,413 +1,187 @@
-/**
- * Layout Component - Responsive Sidebar with smooth animations
- * تصميم محسن متوافق مع جميع الأحجام
- */
-
-import { ReactNode, useState, useEffect } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
-import { 
-  LayoutDashboard, Send, Zap, Users, Shield, FileText, Settings, 
-  LogOut, ChevronDown, BarChart3, Smartphone, MessageSquareText, Bot, 
-  MessageCircle, Clock, Sliders, Wifi, WifiOff, Workflow, Menu, X,
-  ChevronLeft
+import {
+  LayoutDashboard, Inbox, MessageCircle, Users, Zap, FileText, Send, Clock, Workflow, Bot, BarChart3, Shield,
+  Settings, Smartphone, Sliders, Menu, X, LogOut, ChevronDown, PanelRightClose, PanelRightOpen, Cable, FlaskConical, ScrollText, Megaphone,
 } from "lucide-react";
-import { clsx, type ClassValue } from "clsx";
-import { twMerge } from "tailwind-merge";
+import * as Dialog from "@radix-ui/react-dialog";
+import { channelInfo } from "@shared/channels";
+import { ChannelMark } from "./channel-mark";
 import { useAuth } from "@/lib/auth";
-import { motion, AnimatePresence } from "framer-motion";
-import { useIsMobile } from "@/hooks/use-mobile";
-import { useWhatsApp } from "@/hooks/use-whatsapp";
+import { useChannelStatuses } from "@/hooks/use-channels";
+import { ThemeToggle } from "./theme-toggle";
+import { Button } from "./ui/button";
+import { cn } from "@/lib/utils";
 
-function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs));
-}
+const ranks: Record<string, number> = { viewer: 1, moderator: 2, admin: 3, super_admin: 4 };
+const roleNames: Record<string, string> = { viewer: "مشاهد", moderator: "مشرف", admin: "مدير", super_admin: "مدير أعلى" };
 
-interface LayoutProps {
-  children: ReactNode;
-  noPadding?: boolean;
-}
+const groups = [
+  { title: "مساحة العمل", items: [
+    { href: "/", label: "الرئيسية", icon: LayoutDashboard, role: 1 },
+    { href: "/inbox", label: "صندوق الوارد", icon: Inbox, role: 1 },
+    { href: "/conversations", label: "محادثات واتساب", icon: MessageCircle, role: 1 },
+    { href: "/contacts", label: "جهات الاتصال", icon: Users, role: 1 },
+  ] },
+  { title: "الأتمتة", items: [
+    { href: "/rules", label: "قواعد الرد", icon: Zap, role: 1 },
+    { href: "/templates", label: "قوالب الرسائل", icon: FileText, role: 1 },
+    { href: "/workflow", label: "تدفقات المحادثة", icon: Workflow, role: 3 },
+    { href: "/ai-agents", label: "الذكاء الاصطناعي", icon: Bot, role: 3 },
+    { href: "/simulator", label: "اختبار الردود", icon: FlaskConical, role: 2 },
+  ] },
+  { title: "الحملات والنشر", items: [
+    { href: "/publishing", label: "النشر على المنصات", icon: Megaphone, role: 2 },
+    { href: "/broadcast", label: "الإرسال الجماعي", icon: Send, role: 2 },
+    { href: "/scheduled", label: "الجدولة", icon: Clock, role: 2 },
+  ] },
+  { title: "التقارير", items: [
+    { href: "/analytics", label: "التحليلات", icon: BarChart3, role: 1 },
+    { href: "/logs", label: "سجل العمليات", icon: ScrollText, role: 2 },
+  ] },
+  { title: "الإعدادات", items: [
+    { href: "/channels", label: "القنوات", icon: Cable, role: 2 },
+    { href: "/whatsapp", label: "اتصال واتساب", icon: Smartphone, role: 2 },
+    { href: "/telegram-settings", label: "بوت تليجرام", icon: Send, role: 3 },
+    { href: "/bot-settings", label: "سلوك البوت", icon: Sliders, role: 3 },
+    { href: "/security", label: "الحماية", icon: Shield, role: 2 },
+    { href: "/settings", label: "الحساب والنظام", icon: Settings, role: 3 },
+  ] },
+];
 
-const ROLE_RANK: Record<string, number> = { super_admin: 4, admin: 3, moderator: 2, viewer: 1 };
+const COLLAPSE_KEY = "wmn.sidebar.collapsed";
 
-function roleLabel(role: string) {
-  switch (role) {
-    case "super_admin": return "مدير أعلى";
-    case "admin": return "مدير";
-    case "moderator": return "مشرف";
-    default: return "مشاهد";
+function readCollapsed() {
+  try {
+    return localStorage.getItem(COLLAPSE_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
-// Navigation groups for better organization
-const navGroups = [
-  {
-    title: "الرئيسية",
-    items: [
-      { href: "/", label: "لوحة التحكم", icon: LayoutDashboard, minRole: "viewer" },
-      { href: "/conversations", label: "المحادثات", icon: MessageCircle, minRole: "viewer" },
-      { href: "/analytics", label: "التحليلات", icon: BarChart3, minRole: "viewer" },
-    ]
-  },
-  {
-    title: "الرسائل",
-    items: [
-      { href: "/rules", label: "القواعد", icon: Zap, minRole: "viewer" },
-      { href: "/templates", label: "القوالب", icon: FileText, minRole: "viewer" },
-      { href: "/broadcast", label: "الرسائل الجماعية", icon: MessageSquareText, minRole: "moderator" },
-      { href: "/scheduled", label: "الرسائل المجدولة", icon: Clock, minRole: "moderator" },
-    ]
-  },
-  {
-    title: "الأتمتة",
-    items: [
-      { href: "/workflow", label: "بناء العمليات", icon: Workflow, minRole: "admin" },
-      { href: "/ai-agents", label: "وكلاء AI", icon: Bot, minRole: "admin" },
-    ]
-  },
-  {
-    title: "الإدارة",
-    items: [
-      { href: "/contacts", label: "جهات الاتصال", icon: Users, minRole: "viewer" },
-      { href: "/whatsapp", label: "WhatsApp", icon: Smartphone, minRole: "moderator" },
-      { href: "/security", label: "الحماية", icon: Shield, minRole: "moderator" },
-      { href: "/simulator", label: "المحاكي", icon: Send, minRole: "moderator" },
-      { href: "/logs", label: "السجلات", icon: FileText, minRole: "moderator" },
-    ]
-  },
-  {
-    title: "الإعدادات",
-    items: [
-      { href: "/bot-settings", label: "إعدادات البوت", icon: Sliders, minRole: "admin" },
-      { href: "/telegram-settings", label: "بوت تلجرام", icon: Send, minRole: "admin" },
-      { href: "/settings", label: "الإعدادات العامة", icon: Settings, minRole: "admin" },
-    ]
-  },
-];
-
-export function Layout({ children, noPadding }: LayoutProps) {
+export function Layout({ children, noPadding }: { children: ReactNode; noPadding?: boolean }) {
   const [location] = useLocation();
   const { user, logout } = useAuth();
-  const [showUserMenu, setShowUserMenu] = useState(false);
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
-  const isMobile = useIsMobile();
-  const { status: whatsappStatus } = useWhatsApp();
-  const isConnected = whatsappStatus?.isReady;
-  const userRank = ROLE_RANK[user?.role || "viewer"] || 0;
-  const visibleGroups = navGroups
-    .map((g) => ({
-      ...g,
-      items: g.items.filter((item) => userRank >= (ROLE_RANK[item.minRole] || 0)),
-    }))
-    .filter((g) => g.items.length > 0);
-
-  // Close mobile menu on route change
+  const channels = useChannelStatuses();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [hiddenGroups, setHiddenGroups] = useState<string[]>([]);
+  useEffect(() => setMobileOpen(false), [location]);
   useEffect(() => {
-    setIsMobileMenuOpen(false);
-  }, [location]);
+    try {
+      localStorage.setItem(COLLAPSE_KEY, collapsed ? "1" : "0");
+    } catch { /* storage unavailable: keep in-memory state */ }
+  }, [collapsed]);
 
-  // Close mobile menu on escape key
-  useEffect(() => {
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setIsMobileMenuOpen(false);
-    };
-    window.addEventListener("keydown", handleEsc);
-    return () => window.removeEventListener("keydown", handleEsc);
-  }, []);
+  const rank = ranks[user?.role || "viewer"] || 1;
+  const allItems = groups.flatMap(g => g.items);
+  const isActive = (href: string) => (href === "/" ? location === "/" : location.startsWith(href));
+  const title = allItems.find(i => isActive(i.href))?.label || "مساحة العمل";
+  const statuses = channels.data ?? [];
 
-  // Toggle group collapse
-  const toggleGroup = (title: string) => {
-    setCollapsedGroups(prev => 
-      prev.includes(title) 
-        ? prev.filter(g => g !== title)
-        : [...prev, title]
-    );
-  };
+  const navigation = (compact = false) => <>
+    <Link href="/" className={cn("flex items-center gap-3 px-5 pt-6 pb-5", compact && "justify-center px-0")} aria-label="WMNBot الرئيسية">
+      <BrandMark />
+      {!compact && <span className="leading-tight">
+        <strong className="block font-display text-[17px] font-semibold text-sidebar-accent-foreground">WMNBot</strong>
+        <span className="text-[11px] text-sidebar-foreground/70">مركز المحادثات الموحد</span>
+      </span>}
+    </Link>
 
-  // Sidebar content renderer (called as function to preserve DOM stability)
-  const sidebarContent = (isMobileView = false) => (
-    <>
-      {/* Logo */}
-      <div className={cn(
-        "flex items-center gap-3 border-b border-white/5",
-        isMobileView ? "p-4" : "p-4 py-5"
-      )}>
-        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center border border-primary/20 shadow-lg shadow-primary/10">
-          <Bot className="w-5 h-5 text-primary" />
-        </div>
-        {(!isSidebarCollapsed || isMobileView) && (
-          <motion.span 
-            initial={{ opacity: 0, x: -10 }}
-            animate={{ opacity: 1, x: 0 }}
-            className="font-bold text-lg tracking-tight bg-gradient-to-r from-white to-white/70 bg-clip-text"
-          >
-            WMNBot
-          </motion.span>
-        )}
-        {isMobileView && (
-          <button
-            onClick={() => setIsMobileMenuOpen(false)}
-            className="mr-auto p-2 hover:bg-white/5 rounded-lg"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        )}
-      </div>
-      
-      {/* Navigation */}
-      <nav className={cn(
-        "flex-1 overflow-y-auto scrollbar-thin",
-        isMobileView ? "px-3 py-4" : "px-3 py-4"
-      )}>
-        {visibleGroups.map((group, groupIdx) => {
-          const isGroupCollapsed = collapsedGroups.includes(group.title);
-          
-          return (
-            <div key={group.title} className={groupIdx > 0 ? "mt-4" : ""}>
-              {/* Group Header */}
-              {(!isSidebarCollapsed || isMobileView) && (
-                <button
-                  onClick={() => toggleGroup(group.title)}
-                  className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-muted-foreground/70 hover:text-muted-foreground transition-colors"
-                >
-                  <span>{group.title}</span>
-                  <motion.div
-                    animate={{ rotate: isGroupCollapsed ? -90 : 0 }}
-                    transition={{ duration: 0.2 }}
-                  >
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  </motion.div>
-                </button>
-              )}
-              
-              {/* Group Items */}
-              <AnimatePresence initial={false}>
-                {!isGroupCollapsed && (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: "auto", opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={{ duration: 0.2, ease: "easeInOut" }}
-                    className="overflow-hidden"
-                  >
-                    <div className="space-y-1">
-                      {group.items.map((item) => {
-                        const isActive = location === item.href;
-                        return (
-                          <Link 
-                            key={item.href} 
-                            href={item.href}
-                            className={cn(
-                              "flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-200 group relative",
-                              isActive 
-                                ? "bg-primary/10 text-primary font-medium shadow-sm" 
-                                : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
-                            )}
-                            title={isSidebarCollapsed && !isMobileView ? item.label : undefined}
-                          >
-                            {isActive && (
-                              <motion.div 
-                                layoutId="activeIndicator"
-                                className="absolute right-0 top-1/2 -translate-y-1/2 w-1 h-3/5 bg-primary rounded-l-full"
-                                transition={{ type: "spring", stiffness: 300, damping: 30 }}
-                              />
-                            )}
-                            <item.icon className={cn(
-                              "w-[18px] h-[18px] flex-shrink-0",
-                              isActive ? "text-primary" : "text-muted-foreground/70 group-hover:text-foreground"
-                            )} />
-                            {(!isSidebarCollapsed || isMobileView) && (
-                              <span className="truncate text-sm">{item.label}</span>
-                            )}
-                          </Link>
-                        );
-                      })}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          );
-        })}
-      </nav>
-
-      {/* WhatsApp Status */}
-      <div className={cn(
-        "px-4 py-3 border-t border-white/5",
-        isSidebarCollapsed && !isMobileView ? "flex justify-center" : ""
-      )}>
-        <Link 
-          href="/whatsapp" 
-          className={cn(
-            "flex items-center gap-2 text-sm transition-all hover:opacity-80",
-            isSidebarCollapsed && !isMobileView ? "justify-center" : ""
-          )}
-        >
-          {isConnected ? (
-            <>
-              <div className="relative">
-                <Wifi className="w-4 h-4 text-green-500" />
-                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-green-500 rounded-full animate-pulse" />
-              </div>
-              {(!isSidebarCollapsed || isMobileView) && (
-                <span className="text-green-500 font-medium">واتساب متصل</span>
-              )}
-            </>
-          ) : (
-            <>
-              <WifiOff className="w-4 h-4 text-red-500" />
-              {(!isSidebarCollapsed || isMobileView) && (
-                <span className="text-red-500 font-medium">غير متصل</span>
-              )}
-            </>
-          )}
-        </Link>
-      </div>
-
-      {/* User Section */}
-      {user && (
-        <div className={cn(
-          "p-3 m-3 mt-0 rounded-xl bg-gradient-to-br from-white/5 to-transparent border border-white/5",
-          isSidebarCollapsed && !isMobileView ? "p-2 m-2" : ""
-        )}>
-          <div className="relative">
-            <button 
-              onClick={() => setShowUserMenu(!showUserMenu)} 
+    <nav aria-label="القائمة الرئيسية" className="flex-1 space-y-5 overflow-y-auto px-3 pb-4 scrollbar-thin">
+      {groups.map(group => {
+        const items = group.items.filter(i => i.role <= rank);
+        if (!items.length) return null;
+        const hidden = hiddenGroups.includes(group.title) && !items.some(i => isActive(i.href));
+        return <div key={group.title}>
+          {!compact && <button
+            className="mb-1 flex w-full items-center justify-between rounded-md px-3 py-1 text-[11px] font-medium text-sidebar-foreground/55 hover:text-sidebar-foreground"
+            aria-expanded={!hidden}
+            onClick={() => setHiddenGroups(prev => prev.includes(group.title) ? prev.filter(t => t !== group.title) : [...prev, group.title])}>
+            {group.title}<ChevronDown size={12} className={cn("transition-transform", hidden && "rotate-90")} />
+          </button>}
+          {(!hidden || compact) && <div className="space-y-0.5">{items.map(item => {
+            const active = isActive(item.href);
+            return <Link key={item.href} href={item.href} title={compact ? item.label : undefined} aria-current={active ? "page" : undefined}
               className={cn(
-                "w-full flex items-center text-sm transition-colors hover:bg-white/5 rounded-lg p-2 -m-2",
-                isSidebarCollapsed && !isMobileView ? "justify-center" : "justify-between"
-              )}
-            >
-              <div className="flex items-center gap-2">
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-primary/30 to-primary/10 flex items-center justify-center text-sm font-semibold text-primary border border-primary/20">
-                  {user.displayName.charAt(0)}
-                </div>
-                {(!isSidebarCollapsed || isMobileView) && (
-                  <div className="text-right">
-                    <div className="font-medium text-foreground">{user.displayName}</div>
-                    <div className="text-xs text-muted-foreground">{roleLabel(user.role)}</div>
-                  </div>
-                )}
-              </div>
-              {(!isSidebarCollapsed || isMobileView) && (
-                <ChevronDown className={cn("w-4 h-4 transition-transform", showUserMenu && "rotate-180")} />
-              )}
-            </button>
-            
-            <AnimatePresence>
-              {showUserMenu && (
-                <motion.div 
-                  initial={{ opacity: 0, y: 5, scale: 0.95 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 5, scale: 0.95 }}
-                  transition={{ duration: 0.15 }}
-                  className="absolute bottom-full mb-2 left-0 right-0 bg-card/95 backdrop-blur-xl border border-white/10 rounded-xl overflow-hidden shadow-xl z-50"
-                >
-                  <button 
-                    onClick={logout} 
-                    className="w-full px-4 py-3 text-sm flex items-center gap-3 hover:bg-red-500/10 text-red-400 transition-colors"
-                  >
-                    <LogOut className="w-4 h-4" /> 
-                    <span>تسجيل خروج</span>
-                  </button>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-        </div>
-      )}
+                "relative flex min-h-9 items-center gap-3 rounded-lg px-3 py-2 text-[13.5px] transition-colors",
+                active ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground" : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
+                compact && "justify-center px-0",
+              )}>
+              {active && <span className="absolute inset-y-1.5 right-0 w-[3px] rounded-full bg-sidebar-primary" aria-hidden />}
+              <item.icon size={17} className={cn("shrink-0", active && "text-sidebar-primary")} />
+              {!compact && item.label}
+            </Link>;
+          })}</div>}
+        </div>;
+      })}
+    </nav>
 
-      {/* Collapse Toggle (Desktop only) */}
-      {!isMobileView && (
-        <button
-          onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
-          className="hidden lg:flex items-center justify-center py-3 border-t border-white/5 hover:bg-white/5 transition-colors"
-        >
-          <motion.div
-            animate={{ rotate: isSidebarCollapsed ? 180 : 0 }}
-            transition={{ duration: 0.2 }}
-          >
-            <ChevronLeft className="w-4 h-4 text-muted-foreground" />
-          </motion.div>
+    <div className="space-y-3 border-t border-sidebar-border p-3">
+      <Link href="/channels" className={cn("block rounded-lg px-3 py-2.5 hover:bg-sidebar-accent/60", compact && "px-0")} title="حالة القنوات">
+        {!compact && <span className="mb-2 flex justify-between text-[11px] text-sidebar-foreground/55"><span>القنوات</span><span className="num">{statuses.filter(s => s.connected).length} من {statuses.length || 4} متصلة</span></span>}
+        <span className={cn("flex items-center gap-2", compact && "flex-col")}>
+          {(["whatsapp", "whatsapp_cloud", "telegram", "messenger", "instagram"] as const).filter(id => id !== "whatsapp_cloud" || statuses.find(x => x.id === id)?.connected).map(id => {
+            const st = statuses.find(x => x.id === id);
+            return <span key={id} className="relative" title={`${channelInfo(id).label}: ${st?.connected ? "متصل" : "غير متصل"}`}>
+              <ChannelMark platform={id} size={26} className={cn(!st?.connected && "opacity-35 grayscale")} />
+              {st?.connected && <span className="absolute -bottom-0.5 -left-0.5 h-2.5 w-2.5 rounded-full border-2 border-sidebar bg-success" aria-hidden />}
+            </span>;
+          })}
+        </span>
+      </Link>
+      <div className={cn("flex items-center gap-2 rounded-lg px-2 py-1.5", compact && "justify-center px-0")}>
+        {!compact && <>
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sidebar-accent font-display text-sm text-sidebar-accent-foreground">{(user?.displayName || "؟").charAt(0)}</span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium text-sidebar-accent-foreground">{user?.displayName}</p>
+            <p className="text-[11px] text-sidebar-foreground/60">{roleNames[user?.role || "viewer"]}</p>
+          </div>
+        </>}
+        <button title="تسجيل الخروج" aria-label="تسجيل الخروج" onClick={logout}
+          className="flex h-8 w-8 items-center justify-center rounded-md text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground">
+          <LogOut size={16} />
         </button>
-      )}
-    </>
-  );
-
-  return (
-    <div className="min-h-screen bg-background text-foreground overflow-x-hidden" dir="rtl">
-      {/* Mobile Header */}
-      <header className="md:hidden fixed top-0 left-0 right-0 z-40 bg-card/80 backdrop-blur-xl border-b border-white/5">
-        <div className="flex items-center justify-between px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center border border-primary/20">
-              <Bot className="w-4 h-4 text-primary" />
-            </div>
-            <span className="font-bold text-lg">WMNBot</span>
-          </div>
-          <button
-            onClick={() => setIsMobileMenuOpen(true)}
-            className="p-2 hover:bg-white/5 rounded-lg transition-colors"
-          >
-            <Menu className="w-6 h-6" />
-          </button>
-        </div>
-      </header>
-
-      {/* Mobile Menu Overlay */}
-      <AnimatePresence>
-        {isMobileMenuOpen && (
-          <>
-            {/* Backdrop */}
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setIsMobileMenuOpen(false)}
-              className="md:hidden fixed inset-0 bg-black/60 backdrop-blur-sm z-40"
-            />
-            
-            {/* Mobile Sidebar */}
-            <motion.aside
-              initial={{ x: "100%" }}
-              animate={{ x: 0 }}
-              exit={{ x: "100%" }}
-              transition={{ type: "spring", damping: 25, stiffness: 300 }}
-              className="md:hidden fixed top-0 right-0 bottom-0 w-[280px] bg-card/95 backdrop-blur-xl border-l border-white/5 z-50 flex flex-col overflow-hidden"
-            >
-              {sidebarContent(true)}
-            </motion.aside>
-          </>
-        )}
-      </AnimatePresence>
-
-      {/* Desktop Sidebar */}
-      <motion.aside
-        initial={false}
-        animate={{ width: isSidebarCollapsed ? 80 : 260 }}
-        transition={{ duration: 0.2, ease: "easeInOut" }}
-        className="hidden md:flex fixed top-0 right-0 bottom-0 bg-card/50 backdrop-blur-sm border-l border-white/5 flex-col z-30"
-      >
-        {sidebarContent(false)}
-      </motion.aside>
-
-      {/* Main Content */}
-      <motion.main
-        initial={false}
-        animate={{ marginRight: isMobile ? 0 : (isSidebarCollapsed ? 80 : 260) }}
-        transition={{ duration: 0.2, ease: "easeInOut" }}
-        className="min-h-screen pt-16 md:pt-0 overflow-x-hidden"
-      >
-        {/* Subtle background gradient */}
-        <div className="fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-[1000px] h-[400px] bg-primary/5 blur-[150px] rounded-full pointer-events-none" />
-        
-        <div className={`relative z-10 w-full ${noPadding ? "" : "p-3 sm:p-4 md:p-6 lg:p-8"}`}>
-          <div className={`w-full ${noPadding ? "" : "overflow-hidden"}`}>
-            {children}
-          </div>
-        </div>
-      </motion.main>
+      </div>
     </div>
+  </>;
+
+  return <div dir="rtl" className="min-h-screen bg-background text-foreground">
+    <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:right-2 z-[100] rounded-lg bg-card p-3">تجاوز القائمة إلى المحتوى</a>
+    <aside className={cn("fixed inset-y-0 right-0 z-30 hidden flex-col border-l border-sidebar-border bg-sidebar text-sidebar-foreground md:flex", collapsed ? "w-[76px]" : "w-64")}>{navigation(collapsed)}</aside>
+    <div className={cn("min-h-screen", collapsed ? "md:mr-[76px]" : "md:mr-64")}>
+      <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b bg-background/90 px-4 backdrop-blur md:px-6">
+        <div className="flex items-center gap-2">
+          <Dialog.Root open={mobileOpen} onOpenChange={setMobileOpen}>
+            <Dialog.Trigger asChild><Button className="md:hidden" size="icon" variant="ghost" aria-label="فتح القائمة"><Menu /></Button></Dialog.Trigger>
+            <Dialog.Portal>
+              <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 md:hidden" />
+              <Dialog.Content dir="rtl" aria-describedby={undefined} className="fixed inset-y-0 right-0 z-50 flex w-72 flex-col bg-sidebar text-sidebar-foreground shadow-xl md:hidden">
+                <Dialog.Title className="sr-only">القائمة الرئيسية</Dialog.Title>
+                <Dialog.Close asChild><button aria-label="إغلاق القائمة" className="absolute left-3 top-6 flex h-8 w-8 items-center justify-center rounded-md text-sidebar-foreground hover:bg-sidebar-accent"><X size={18} /></button></Dialog.Close>
+                {navigation()}
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
+          <Button className="hidden md:inline-flex" size="icon" variant="ghost" aria-label={collapsed ? "توسيع القائمة" : "طي القائمة"} onClick={() => setCollapsed(v => !v)}>
+            {collapsed ? <PanelRightOpen /> : <PanelRightClose />}
+          </Button>
+          <span className="font-display text-[15px] font-medium">{title}</span>
+        </div>
+        <ThemeToggle />
+      </header>
+      <main id="main-content" className={cn("min-w-0", !noPadding && "mx-auto max-w-[1440px] p-4 md:p-6 lg:p-8")}>{children}</main>
+    </div>
+  </div>;
+}
+
+/** Saffron mark: two stacked message tails, read as "many conversations, one place". */
+function BrandMark() {
+  return (
+    <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden className="shrink-0">
+      <rect width="36" height="36" rx="10" fill="hsl(var(--sidebar-primary))" />
+      <path d="M10 12.5a3.5 3.5 0 0 1 3.5-3.5h9a3.5 3.5 0 0 1 3.5 3.5v5a3.5 3.5 0 0 1-3.5 3.5H16l-4 3v-3.4a3.5 3.5 0 0 1-2-3.1z" fill="#16183A" />
+      <path d="M19 23.5h3.6l3.4 2.5v-2.8a3 3 0 0 0 1.5-2.6v-4.1" stroke="#16183A" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" opacity=".55" />
+    </svg>
   );
 }

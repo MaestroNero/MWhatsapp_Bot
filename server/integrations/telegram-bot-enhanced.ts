@@ -11,6 +11,7 @@
  * - Quick actions
  */
 
+import type { InboundMessage } from "../channels/types";
 import { EventEmitter } from "events";
 import { storage } from "../storage";
 import { db } from "../db";
@@ -2243,8 +2244,22 @@ class TelegramBotService extends EventEmitter {
         const chatId = msg.chat.id;
         const text = msg.text;
 
-        // Check if admin
+        // Non-admin private chats are customers: hand them to the unified inbox pipeline
         if (!this.isAdmin(chatId)) {
+          if (this.customerHandler && msg.chat?.type === "private" && (text || msg.caption)) {
+            const from = msg.from || {};
+            this.customerHandler({
+              platform: "telegram",
+              messageId: `telegram:${chatId}:${msg.message_id}`,
+              senderId: String(chatId),
+              senderName: [from.first_name, from.last_name].filter(Boolean).join(" ") || from.username || null,
+              content: text || msg.caption,
+              messageType: text ? "text" : "media",
+              timestamp: (msg.date || 0) * 1000,
+              metadata: from.username ? { username: from.username } : undefined,
+            }).catch((e: any) => console.error("[Telegram Bot] Customer message error:", e?.message || e));
+            return;
+          }
           await this.bot.sendMessage(chatId, "⛔ غير مصرح لك باستخدام هذا البوت.");
           return;
         }
@@ -2346,6 +2361,13 @@ class TelegramBotService extends EventEmitter {
   /**
    * Check if user is admin
    */
+  private customerHandler: ((msg: InboundMessage) => Promise<unknown>) | null = null;
+
+  /** Messages from non-admin private chats are passed here (the unified inbox). */
+  setCustomerHandler(handler: ((msg: InboundMessage) => Promise<unknown>) | null) {
+    this.customerHandler = handler;
+  }
+
   private isAdmin(chatId: number): boolean {
     if (!this.config) return false;
     

@@ -1,3 +1,6 @@
+import { useFormDraft } from "@/hooks/use-form-draft";
+import { ResourceError } from "@/components/resource-state";
+import { usePermissions } from "@/hooks/use-permissions";
 import { useState, useMemo, useRef } from "react";
 import { Layout } from "@/components/layout";
 import { useTemplates, useTemplateMutations } from "@/hooks/use-api";
@@ -33,7 +36,9 @@ const builtinVars = [
 type SortField = "newest" | "oldest" | "name" | "most_used" | "least_used";
 
 export default function TemplatesPage() {
-  const { data: templates = [], isLoading } = useTemplates();
+  const { canAdmin, canManage } = usePermissions();
+
+  const { data: templates = [], isLoading, isError, refetch } = useTemplates();
   const { create, update, remove, clone, resetUsage, importTemplates, bulk } = useTemplateMutations();
   const { toast } = useToast();
 
@@ -248,6 +253,9 @@ export default function TemplatesPage() {
 
   const getCategoryLabel = (val: string) => categories.find(c => c.value === val)?.label || val;
 
+  const closeDraft = useFormDraft(showModal, form, () => setShowModal(false));
+  if (isError) return <Layout><ResourceError retry={() => { void refetch(); }} /></Layout>;
+
   return (
     <Layout>
       <div className="space-y-6">
@@ -261,7 +269,7 @@ export default function TemplatesPage() {
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <input type="file" ref={importRef} accept=".json" onChange={handleImport} className="hidden" />
-            <button onClick={() => importRef.current?.click()} className="px-3 py-2 rounded-xl border border-white/10 hover:bg-white/5 flex items-center gap-2 text-sm">
+            <button onClick={() => importRef.current?.click()} className="px-3 py-2 rounded-xl border border-white/10 hover:bg-white/5 flex items-center gap-2 text-sm" disabled={!canAdmin}>
               <Upload className="w-4 h-4" /> استيراد
             </button>
             <button onClick={handleExport} disabled={templates.length === 0} className="px-3 py-2 rounded-xl border border-white/10 hover:bg-white/5 flex items-center gap-2 text-sm disabled:opacity-40">
@@ -270,7 +278,7 @@ export default function TemplatesPage() {
             <button onClick={() => { setBulkMode(!bulkMode); setSelectedIds(new Set()); }} className={`px-3 py-2 rounded-xl border flex items-center gap-2 text-sm ${bulkMode ? "border-primary bg-primary/20 text-primary" : "border-white/10 hover:bg-white/5"}`}>
               <CheckSquare className="w-4 h-4" /> تحديد
             </button>
-            <button onClick={openNew} className="bg-primary text-primary-foreground px-4 py-2 rounded-xl flex items-center gap-2 hover:bg-primary/90">
+            <button onClick={openNew} className="bg-primary text-primary-foreground px-4 py-2 rounded-xl flex items-center gap-2 hover:bg-primary/90" disabled={!canAdmin}>
               <Plus className="w-4 h-4" /> إضافة قالب
             </button>
           </div>
@@ -340,13 +348,13 @@ export default function TemplatesPage() {
               <button onClick={selectAll} className="px-3 py-1.5 text-xs rounded-lg bg-white/10 hover:bg-white/20">
                 {selectedIds.size === filteredTemplates.length ? "إلغاء الكل" : "تحديد الكل"}
               </button>
-              <button onClick={() => handleBulkAction("activate")} className="px-3 py-1.5 text-xs rounded-lg bg-green-500/20 text-green-400 hover:bg-green-500/30">
+              <button onClick={() => handleBulkAction("activate")} className="px-3 py-1.5 text-xs rounded-lg bg-green-500/20 text-green-400 hover:bg-green-500/30" disabled={!canAdmin}>
                 تفعيل
               </button>
-              <button onClick={() => handleBulkAction("deactivate")} className="px-3 py-1.5 text-xs rounded-lg bg-yellow-500/20 text-yellow-400 hover:bg-yellow-500/30">
+              <button onClick={() => handleBulkAction("deactivate")} className="px-3 py-1.5 text-xs rounded-lg bg-yellow-500/20 text-yellow-400 hover:bg-yellow-500/30" disabled={!canAdmin}>
                 تعطيل
               </button>
-              <button onClick={() => setShowBulkConfirm("delete")} className="px-3 py-1.5 text-xs rounded-lg bg-red-500/20 text-red-400 hover:bg-red-500/30">
+              <button onClick={() => setShowBulkConfirm("delete")} disabled={!canAdmin} className="px-3 py-1.5 text-xs rounded-lg bg-red-500/20 text-red-400 hover:bg-red-500/30">
                 حذف
               </button>
             </div>
@@ -415,7 +423,7 @@ export default function TemplatesPage() {
                       </div>
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0">
-                      <button onClick={() => handleToggleActive(t)} className="p-1.5 hover:bg-accent rounded-lg" title={t.isActive ? "تعطيل" : "تفعيل"}>
+                      <button onClick={() => handleToggleActive(t)} className="p-1.5 hover:bg-accent rounded-lg" title={t.isActive ? "تعطيل" : "تفعيل"} disabled={!canAdmin}>
                         {t.isActive ? <ToggleRight className="w-4 h-4 text-green-400" /> : <ToggleLeft className="w-4 h-4 text-muted-foreground" />}
                       </button>
                       <button onClick={() => copyContent(t.content)} className="p-1.5 hover:bg-accent rounded-lg" title="نسخ المحتوى">
@@ -424,13 +432,13 @@ export default function TemplatesPage() {
                       <button onClick={() => setPreview(t)} className="p-1.5 hover:bg-accent rounded-lg" title="معاينة">
                         <Eye className="w-4 h-4" />
                       </button>
-                      <button onClick={() => handleClone(t.id)} className="p-1.5 hover:bg-accent rounded-lg" title="نسخ القالب">
+                      <button onClick={() => handleClone(t.id)} disabled={!canAdmin} className="p-1.5 hover:bg-accent rounded-lg" title="نسخ القالب">
                         <Copy className="w-4 h-4" />
                       </button>
-                      <button onClick={() => openEdit(t)} className="p-1.5 hover:bg-accent rounded-lg" title="تعديل">
+                      <button onClick={() => openEdit(t)} className="p-1.5 hover:bg-accent rounded-lg" title="تعديل" disabled={!canAdmin}>
                         <Edit className="w-4 h-4" />
                       </button>
-                      <button onClick={() => setShowDeleteConfirm(t.id)} className="p-1.5 hover:bg-red-500/20 text-red-400 rounded-lg" title="حذف">
+                      <button onClick={() => setShowDeleteConfirm(t.id)} disabled={!canAdmin} className="p-1.5 hover:bg-red-500/20 text-red-400 rounded-lg" title="حذف">
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
@@ -444,7 +452,7 @@ export default function TemplatesPage() {
                     <span>استخدم {t.usageCount || 0} مرة</span>
                     <div className="flex items-center gap-2">
                       {(t.usageCount || 0) > 0 && (
-                        <button onClick={() => handleResetUsage(t.id)} className="hover:text-primary" title="إعادة تعيين العداد">
+                        <button onClick={() => handleResetUsage(t.id)} disabled={!canAdmin} className="hover:text-primary" title="إعادة تعيين العداد">
                           <RotateCcw className="w-3 h-3" />
                         </button>
                       )}
@@ -467,7 +475,7 @@ export default function TemplatesPage() {
             >
               <div className="p-4 border-b border-white/10 flex items-center justify-between sticky top-0 bg-card z-10">
                 <h3 className="font-semibold">{editing ? "تعديل القالب" : "قالب جديد"}</h3>
-                <button onClick={() => setShowModal(false)}><X className="w-5 h-5" /></button>
+                <button onClick={() => void closeDraft()}><X className="w-5 h-5" /></button>
               </div>
               <form onSubmit={handleSubmit} className="p-4 space-y-4">
                 {/* Name */}
@@ -639,7 +647,7 @@ export default function TemplatesPage() {
               <p className="text-muted-foreground text-sm mb-4">هل أنت متأكد من حذف هذا القالب؟ لا يمكن التراجع عن هذا الإجراء.</p>
               <div className="flex gap-2">
                 <button onClick={() => setShowDeleteConfirm(null)} className="flex-1 bg-white/10 py-2 rounded-lg hover:bg-white/20">إلغاء</button>
-                <button onClick={() => handleDelete(showDeleteConfirm)} className="flex-1 bg-red-500 text-white py-2 rounded-lg hover:bg-red-600">حذف</button>
+                <button onClick={() => handleDelete(showDeleteConfirm)} className="flex-1 bg-red-500 text-white py-2 rounded-lg hover:bg-red-600" disabled={!canAdmin}>حذف</button>
               </div>
             </motion.div>
           </div>
@@ -658,7 +666,7 @@ export default function TemplatesPage() {
               <p className="text-muted-foreground text-sm mb-4">هل أنت متأكد من حذف القوالب المحددة؟</p>
               <div className="flex gap-2">
                 <button onClick={() => setShowBulkConfirm(null)} className="flex-1 bg-white/10 py-2 rounded-lg hover:bg-white/20">إلغاء</button>
-                <button onClick={() => handleBulkAction("delete")} className="flex-1 bg-red-500 text-white py-2 rounded-lg hover:bg-red-600">حذف الكل</button>
+                <button onClick={() => handleBulkAction("delete")} className="flex-1 bg-red-500 text-white py-2 rounded-lg hover:bg-red-600" disabled={!canAdmin}>حذف الكل</button>
               </div>
             </motion.div>
           </div>

@@ -1,3 +1,7 @@
+import { useFormDraft } from "@/hooks/use-form-draft";
+import { ResourceError } from "@/components/resource-state";
+import { usePermissions } from "@/hooks/use-permissions";
+import { useConfirm } from "@/components/confirm-dialog";
 /**
  * Contacts Page — Enhanced Professional Design v2
  * إدارة جهات الاتصال مع إحصائيات، فلاتر، عرض متنوع، استيراد/تصدير، وإجراءات جماعية
@@ -11,7 +15,8 @@ import {
   Download, Upload, LayoutGrid, LayoutList, Check, ChevronDown,
   MessageSquare, Shield, Star, UserPlus, Filter, Clock, AlertTriangle,
   Crown, UserCheck, UserX, Hash, FileText, ArrowUpDown, Eye,
-  RotateCcw, Send, Copy, MoreVertical, Tag, Info, Globe, Smartphone
+  RotateCcw, Send, Copy, MoreVertical, Tag, Info, Globe, Smartphone,
+  Facebook, Camera,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { format } from "date-fns";
@@ -28,7 +33,9 @@ const categories = [
 
 const platformIcons: Record<string, { icon: any; label: string; color: string }> = {
   whatsapp: { icon: Smartphone, label: "واتساب", color: "text-green-400" },
-  telegram: { icon: Send, label: "تلغرام", color: "text-blue-400" },
+  telegram: { icon: Send, label: "تليجرام", color: "text-sky-500" },
+  messenger: { icon: Facebook, label: "ماسنجر", color: "text-blue-600" },
+  instagram: { icon: Camera, label: "إنستقرام", color: "text-pink-600" },
   other: { icon: Globe, label: "أخرى", color: "text-gray-400" },
 };
 
@@ -136,6 +143,8 @@ function ContactDetailPanel({ contact, onClose, onEdit, onBlock, onUnblock, onSe
   onUnblock: (id: number) => void;
   onSetWarnings: (c: any, value: number) => void;
 }) {
+  const { canAdmin, canManage } = usePermissions();
+
   const { toast } = useToast();
   const [editingWarnings, setEditingWarnings] = useState(false);
   const [warningValue, setWarningValue] = useState(contact.warnings || 0);
@@ -228,7 +237,7 @@ function ContactDetailPanel({ contact, onClose, onEdit, onBlock, onUnblock, onSe
                 {editingWarnings ? (
                   <div className="flex items-center justify-center gap-1 mt-1">
                     <button onClick={() => { onSetWarnings(contact, warningValue); setEditingWarnings(false); }}
-                      className="text-[9px] bg-green-500/20 text-green-400 px-1.5 py-0.5 rounded hover:bg-green-500/30 transition-colors">حفظ</button>
+                      className="text-[9px] bg-green-500/20 text-green-400 px-1.5 py-0.5 rounded hover:bg-green-500/30 transition-colors" disabled={!canManage}>حفظ</button>
                     <button onClick={() => { setEditingWarnings(false); setWarningValue(contact.warnings || 0); }}
                       className="text-[9px] bg-white/10 text-muted-foreground px-1.5 py-0.5 rounded hover:bg-white/20 transition-colors">إلغاء</button>
                   </div>
@@ -302,21 +311,21 @@ function ContactDetailPanel({ contact, onClose, onEdit, onBlock, onUnblock, onSe
         <div className="p-4 flex items-center gap-2 flex-wrap" dir="rtl">
           <button
             onClick={() => { onClose(); onEdit(contact); }}
-            className="flex-1 px-4 py-2.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-xl text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+            className="flex-1 px-4 py-2.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-xl text-sm font-medium flex items-center justify-center gap-2 transition-colors" disabled={!canManage}
           >
             <Edit className="w-4 h-4" /> تعديل
           </button>
           {contact.isBlocked ? (
             <button
               onClick={() => { onUnblock(contact.id); onClose(); }}
-              className="flex-1 px-4 py-2.5 bg-green-500/10 text-green-400 hover:bg-green-500/20 rounded-xl text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+              className="flex-1 px-4 py-2.5 bg-green-500/10 text-green-400 hover:bg-green-500/20 rounded-xl text-sm font-medium flex items-center justify-center gap-2 transition-colors" disabled={!canManage}
             >
               <CheckCircle className="w-4 h-4" /> فك الحظر
             </button>
           ) : (
             <button
               onClick={() => { onClose(); onBlock(contact); }}
-              className="flex-1 px-4 py-2.5 bg-red-500/10 text-red-400 hover:bg-red-500/20 rounded-xl text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+              className="flex-1 px-4 py-2.5 bg-red-500/10 text-red-400 hover:bg-red-500/20 rounded-xl text-sm font-medium flex items-center justify-center gap-2 transition-colors" disabled={!canManage}
             >
               <Ban className="w-4 h-4" /> حظر
             </button>
@@ -325,7 +334,7 @@ function ContactDetailPanel({ contact, onClose, onEdit, onBlock, onUnblock, onSe
             <button
               onClick={() => { onSetWarnings(contact, 0); onClose(); }}
               className="px-4 py-2.5 bg-yellow-500/10 text-yellow-400 hover:bg-yellow-500/20 rounded-xl text-sm font-medium flex items-center justify-center gap-2 transition-colors"
-              title="إعادة تعيين التحذيرات"
+              title="إعادة تعيين التحذيرات" disabled={!canManage}
             >
               <RotateCcw className="w-4 h-4" />
             </button>
@@ -340,6 +349,9 @@ function ContactDetailPanel({ contact, onClose, onEdit, onBlock, onUnblock, onSe
 // MAIN PAGE
 // ═══════════════════════════════════════════════════════════
 export default function ContactsPage() {
+  const { canAdmin, canManage } = usePermissions();
+
+  const confirm = useConfirm();
   const isMobile = useIsMobile();
   const { toast } = useToast();
   const [search, setSearch] = useState("");
@@ -359,7 +371,7 @@ export default function ContactsPage() {
   const [page, setPage] = useState(1);
   const perPage = 50;
 
-  const { data: contacts = [], isLoading } = useContacts({ search, category: filterCategory, blocked: filterBlocked });
+  const { data: contacts = [], isLoading, isError, refetch } = useContacts({ search, category: filterCategory, blocked: filterBlocked });
   const { create, update, remove, block, unblock } = useContactMutations();
 
   // ─── Computed Stats ───
@@ -511,7 +523,7 @@ export default function ContactsPage() {
 
   // ─── Bulk Actions ───
   async function bulkDelete() {
-    if (!confirm("حذف " + selectedIds.size + " جهة اتصال نهائيا؟")) return;
+    if (!await confirm("حذف " + selectedIds.size + " جهة اتصال نهائيا؟")) return;
     let count = 0;
     for (const id of Array.from(selectedIds)) {
       try { await remove.mutateAsync(id); count++; } catch {}
@@ -521,7 +533,7 @@ export default function ContactsPage() {
   }
 
   async function bulkBlock() {
-    if (!confirm("حظر " + selectedIds.size + " جهة اتصال؟")) return;
+    if (!await confirm("حظر " + selectedIds.size + " جهة اتصال؟")) return;
     let count = 0;
     for (const id of Array.from(selectedIds)) {
       try { await block.mutateAsync({ id, reason: "حظر جماعي" }); count++; } catch {}
@@ -549,7 +561,7 @@ export default function ContactsPage() {
   }
 
   async function handleDelete(c: any) {
-    if (!confirm("حذف \"" + (c.name || c.phone) + "\" نهائيا؟")) return;
+    if (!await confirm("حذف \"" + (c.name || c.phone) + "\" نهائيا؟")) return;
     try {
       await remove.mutateAsync(c.id);
       toast({ title: "تم الحذف", description: "تم حذف جهة الاتصال" });
@@ -624,6 +636,9 @@ export default function ContactsPage() {
   // ═══════════════════════════════════════════════════════
   // RENDER
   // ═══════════════════════════════════════════════════════
+  const closeDraft = useFormDraft(showModal, form, () => setShowModal(false));
+  if (isError) return <Layout><ResourceError retry={() => { void refetch(); }} /></Layout>;
+
   return (
     <Layout>
       <div className="space-y-5 w-full" dir="rtl">
@@ -643,7 +658,7 @@ export default function ContactsPage() {
             <input ref={fileInputRef} type="file" accept=".csv" className="hidden" onChange={handleImportCSV} />
             <button
               onClick={() => fileInputRef.current?.click()}
-              className="px-3 py-2 rounded-xl bg-card/60 border border-white/10 hover:border-white/20 text-sm flex items-center gap-1.5 transition-colors"
+              className="px-3 py-2 rounded-xl bg-card/60 border border-white/10 hover:border-white/20 text-sm flex items-center gap-1.5 transition-colors" disabled={!canManage}
             >
               <Upload className="w-4 h-4" /> {!isMobile && "استيراد"}
             </button>
@@ -655,7 +670,7 @@ export default function ContactsPage() {
             </button>
             <button
               onClick={openNew}
-              className="px-3 py-2 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-sm flex items-center gap-1.5 transition-colors"
+              className="px-3 py-2 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-sm flex items-center gap-1.5 transition-colors" disabled={!canManage}
             >
               <Plus className="w-4 h-4" /> إضافة
             </button>
@@ -783,19 +798,19 @@ export default function ContactsPage() {
               <div className="flex items-center gap-2">
                 <button
                   onClick={bulkUnblock}
-                  className="px-3 py-1.5 rounded-lg bg-green-500/10 text-green-400 hover:bg-green-500/20 text-xs font-medium flex items-center gap-1"
+                  className="px-3 py-1.5 rounded-lg bg-green-500/10 text-green-400 hover:bg-green-500/20 text-xs font-medium flex items-center gap-1" disabled={!canManage}
                 >
                   <CheckCircle className="w-3.5 h-3.5" /> فك الحظر
                 </button>
                 <button
                   onClick={bulkBlock}
-                  className="px-3 py-1.5 rounded-lg bg-orange-500/10 text-orange-400 hover:bg-orange-500/20 text-xs font-medium flex items-center gap-1"
+                  className="px-3 py-1.5 rounded-lg bg-orange-500/10 text-orange-400 hover:bg-orange-500/20 text-xs font-medium flex items-center gap-1" disabled={!canManage}
                 >
                   <Ban className="w-3.5 h-3.5" /> حظر
                 </button>
                 <button
                   onClick={bulkDelete}
-                  className="px-3 py-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 text-xs font-medium flex items-center gap-1"
+                  className="px-3 py-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 text-xs font-medium flex items-center gap-1" disabled={!canAdmin}
                 >
                   <Trash2 className="w-3.5 h-3.5" /> حذف
                 </button>
@@ -826,7 +841,7 @@ export default function ContactsPage() {
             </div>
             <p className="text-muted-foreground font-medium">لا توجد جهات اتصال</p>
             <p className="text-sm text-muted-foreground/60 mt-1">أضف جهة اتصال جديدة أو استورد من ملف CSV</p>
-            <button onClick={openNew} className="mt-4 px-4 py-2 bg-primary text-primary-foreground rounded-xl text-sm hover:bg-primary/90 inline-flex items-center gap-2">
+            <button onClick={openNew} className="mt-4 px-4 py-2 bg-primary text-primary-foreground rounded-xl text-sm hover:bg-primary/90 inline-flex items-center gap-2" disabled={!canManage}>
               <Plus className="w-4 h-4" /> إضافة جهة اتصال
             </button>
           </motion.div>
@@ -931,7 +946,7 @@ export default function ContactsPage() {
                     <button
                       onClick={(e) => { e.stopPropagation(); openEdit(c); }}
                       className="p-2 hover:bg-white/10 rounded-lg transition-colors"
-                      title="تعديل"
+                      title="تعديل" disabled={!canManage}
                     >
                       <Edit className="w-3.5 h-3.5" />
                     </button>
@@ -939,7 +954,7 @@ export default function ContactsPage() {
                       <button
                         onClick={(e) => { e.stopPropagation(); handleUnblock(c.id); }}
                         className="p-2 hover:bg-green-500/20 text-green-400 rounded-lg transition-colors"
-                        title="فك الحظر"
+                        title="فك الحظر" disabled={!canManage}
                       >
                         <CheckCircle className="w-3.5 h-3.5" />
                       </button>
@@ -947,7 +962,7 @@ export default function ContactsPage() {
                       <button
                         onClick={(e) => { e.stopPropagation(); openBlockDialog(c); }}
                         className="p-2 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors"
-                        title="حظر"
+                        title="حظر" disabled={!canManage}
                       >
                         <Ban className="w-3.5 h-3.5" />
                       </button>
@@ -955,7 +970,7 @@ export default function ContactsPage() {
                     <button
                       onClick={(e) => { e.stopPropagation(); handleDelete(c); }}
                       className="p-2 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors"
-                      title="حذف"
+                      title="حذف" disabled={!canAdmin}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1072,19 +1087,19 @@ export default function ContactsPage() {
                     <button onClick={() => setViewingContact(c)} className="p-2 hover:bg-white/10 rounded-lg transition-colors" title="عرض">
                       <Eye className="w-4 h-4" />
                     </button>
-                    <button onClick={() => openEdit(c)} className="p-2 hover:bg-white/10 rounded-lg transition-colors" title="تعديل">
+                    <button onClick={() => openEdit(c)} className="p-2 hover:bg-white/10 rounded-lg transition-colors" title="تعديل" disabled={!canManage}>
                       <Edit className="w-4 h-4" />
                     </button>
                     {c.isBlocked ? (
-                      <button onClick={() => handleUnblock(c.id)} className="p-2 hover:bg-green-500/20 text-green-400 rounded-lg transition-colors" title="فك الحظر">
+                      <button onClick={() => handleUnblock(c.id)} className="p-2 hover:bg-green-500/20 text-green-400 rounded-lg transition-colors" title="فك الحظر" disabled={!canManage}>
                         <CheckCircle className="w-4 h-4" />
                       </button>
                     ) : (
-                      <button onClick={() => openBlockDialog(c)} className="p-2 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors" title="حظر">
+                      <button onClick={() => openBlockDialog(c)} className="p-2 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors" title="حظر" disabled={!canManage}>
                         <Ban className="w-4 h-4" />
                       </button>
                     )}
-                    <button onClick={() => handleDelete(c)} className="p-2 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors" title="حذف">
+                    <button onClick={() => handleDelete(c)} className="p-2 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors" title="حذف" disabled={!canAdmin}>
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
@@ -1150,7 +1165,7 @@ export default function ContactsPage() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4"
-              onClick={() => setShowModal(false)}
+              onClick={() => void closeDraft()}
             >
               <motion.div
                 initial={{ scale: 0.9, opacity: 0 }}
@@ -1167,7 +1182,7 @@ export default function ContactsPage() {
                     </div>
                     <h3 className="font-semibold">{editing ? "تعديل جهة الاتصال" : "جهة اتصال جديدة"}</h3>
                   </div>
-                  <button onClick={() => setShowModal(false)} className="p-1.5 rounded-lg hover:bg-white/10 transition-colors">
+                  <button onClick={() => void closeDraft()} className="p-1.5 rounded-lg hover:bg-white/10 transition-colors">
                     <X className="w-5 h-5" />
                   </button>
                 </div>
@@ -1228,6 +1243,8 @@ export default function ContactsPage() {
                       >
                         <option value="whatsapp">WhatsApp</option>
                         <option value="telegram">Telegram</option>
+                        <option value="messenger">Messenger</option>
+                        <option value="instagram">Instagram</option>
                         <option value="other">أخرى</option>
                       </select>
                     </div>
@@ -1258,7 +1275,7 @@ export default function ContactsPage() {
                   <div className="flex gap-3">
                     <button
                       type="button"
-                      onClick={() => setShowModal(false)}
+                      onClick={() => void closeDraft()}
                       className="flex-1 py-2.5 rounded-xl border border-white/10 hover:bg-white/5 text-sm transition-colors"
                     >
                       إلغاء

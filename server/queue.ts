@@ -1,3 +1,6 @@
+import { runCampaign } from "./campaign-runner";
+import { createCampaign, saveCampaign, recordCampaignDelivery } from "./campaign-store";
+import { campaignOutcome, type CampaignRecipient } from "../shared/campaigns";
 /**
  * Message Queue System with Database Persistence
  * Persists all jobs to scheduled_messages table. Loads pending jobs on startup.
@@ -6,7 +9,7 @@
 
 import { EventEmitter } from "events";
 import { db } from "./db";
-import { messages, contacts, scheduledMessages } from "../shared/schema";
+import { messages, contacts, groups, scheduledMessages } from "../shared/schema";
 import { eq, or, desc, sql } from "drizzle-orm";
 import { whatsappService } from "./integrations/whatsapp";
 
@@ -134,7 +137,7 @@ class MessageQueue extends EventEmitter {
   /** Cancel a scheduled job */
   async cancelJob(jobId: string): Promise<boolean> {
     const job = this.queue.get(jobId);
-    if (!job) return false;
+    if (!job || job.status !== "pending") return false;
     if (job.dbId) {
       await db.update(scheduledMessages).set({ status: "cancelled", completedAt: new Date() }).where(eq(scheduledMessages.id, job.dbId));
     }
@@ -263,7 +266,10 @@ class MessageQueue extends EventEmitter {
         return a.scheduledAt.getTime() - b.scheduledAt.getTime();
       });
 
+    try {
     for (const job of readyJobs) {
+      if (this.paused) break;
+      if (!this.queue.has(job.id) || job.status !== "pending") continue;
       try {
         job.status = "processing";
         if (job.dbId) await db.update(scheduledMessages).set({ status: "processing" }).where(eq(scheduledMessages.id, job.dbId));
@@ -301,7 +307,7 @@ class MessageQueue extends EventEmitter {
         }
       }
     }
-    this.processing = false;
+    } finally { this.processing = false; }
   }
 
   /** Create the next recurring job occurrence */
@@ -320,7 +326,7 @@ class MessageQueue extends EventEmitter {
     }
     console.log(`🔁 Creating next recurring job for ${nextDate}`);
     await this.addJob({
-      type: job.type, payload: { ...job.payload }, scheduledAt: nextDate,
+      type: job.type, payload: { ...job.payload, recipients: undefined, campaignId: undefined }, scheduledAt: nextDate,
       priority: job.priority, maxRetries: job.maxRetries, label: job.label,
       recurringPattern: job.recurringPattern!,
       recurringEnd: job.recurringEnd instanceof Date ? job.recurringEnd : (job.recurringEnd ? new Date(job.recurringEnd) : undefined),
@@ -335,7 +341,7 @@ class MessageQueue extends EventEmitter {
         await this.executeSendMessage(job.payload);
         break;
       case "broadcast":
-        await this.executeBroadcast(job.payload);
+        await this.executeBroadcast(job);
         break;
       case "reminder":
         await this.executeReminder(job.payload);
@@ -349,8 +355,13 @@ class MessageQueue extends EventEmitter {
   }
 
   /** Send a single message via WhatsApp */
-  private async executeSendMessage(payload: { contactId?: number; phone?: string; content: string; channel?: string }) {
+  private async executeSendMessage(payload: { contactId?: number; phone?: string; content: string; channel?: string; groupId?: string }) {
     let phone = payload.phone;
+    if (payload.groupId) {
+      const group = await db.query.groups.findFirst({ where: /^\d+$/.test(payload.groupId) ? eq(groups.id, Number(payload.groupId)) : eq(groups.groupId, payload.groupId) });
+      if (!group || !group.isActive) throw new Error("المجموعة غير متاحة");
+      phone = group.groupId;
+    }
     let contactName = "";
 
     if (payload.contactId && !phone) {
@@ -365,7 +376,7 @@ class MessageQueue extends EventEmitter {
     if (!status.isReady) throw new Error("WhatsApp is not connected");
 
     const formattedPhone = phone.replace(/[^0-9]/g, "");
-    const chatId = formattedPhone.includes("@") ? formattedPhone : `${formattedPhone}@c.us`;
+    const chatId = phone.includes("@") ? phone : `${formattedPhone}@c.us`;
 
     // Variable substitution
     let finalContent = payload.content
@@ -392,56 +403,50 @@ class MessageQueue extends EventEmitter {
   }
 
   /** Broadcast to multiple contacts */
-  private async executeBroadcast(payload: {
-    groupId?: number; contactIds?: number[]; groupIds?: number[];
-    content: string; delayBetweenMessages?: number;
-  }) {
-    const status = whatsappService.getStatus();
-    if (!status.isReady) throw new Error("WhatsApp is not connected");
-
-    const delay = payload.delayBetweenMessages || 3000;
-    const targets: Array<{ phone: string; name?: string }> = [];
-
-    if (payload.contactIds?.length) {
-      for (const cid of payload.contactIds) {
-        const c = await db.query.contacts.findFirst({ where: eq(contacts.id, cid) });
-        if (c?.phone) targets.push({ phone: c.phone, name: c.name || undefined });
+  private async executeBroadcast(job: QueuedJob) {
+    const payload = job.payload;
+    if (!whatsappService.getStatus().isReady) throw new Error("واتساب غير متصل");
+    let recipients: CampaignRecipient[] = payload.recipients;
+    if (!recipients) {
+      recipients = [];
+      for (const id of payload.contactIds || []) {
+        const contact = await db.query.contacts.findFirst({ where: eq(contacts.id, id) });
+        if (!contact) throw new Error(`جهة الاتصال ${id} غير موجودة`);
+        if (contact.isBlocked) continue;
+        recipients.push({ phone: contact.phone, name: contact.name || undefined, status: "pending" });
       }
+      for (const id of payload.groupIds || (payload.groupId ? [payload.groupId] : [])) {
+        const group = await db.query.groups.findFirst({ where: typeof id === "number" || /^\d+$/.test(String(id)) ? eq(groups.id, Number(id)) : eq(groups.groupId, String(id)) });
+        if (!group || !group.isActive) throw new Error(`المجموعة ${id} غير متاحة`);
+        recipients.push({ phone: group.groupId, name: group.name, status: "pending" });
+      }
+      recipients = Array.from(new Map(recipients.map(r => [r.phone, r])).values());
+      if (!recipients.length) throw new Error("لا يوجد مستلمون متاحون لهذه الحملة");
+      payload.recipients = recipients;
+      payload.campaignId = await createCampaign(payload.content, recipients, payload.mediaUrl);
     }
-    if (payload.groupId) console.log(`📢 Group broadcast to groupId ${payload.groupId}`);
-
-    console.log(`📢 Broadcasting to ${targets.length} contacts with ${delay}ms delay`);
-    let sent = 0, failed = 0;
-
-    for (let i = 0; i < targets.length; i++) {
-      const target = targets[i];
-      try {
-        const formattedPhone = target.phone.replace(/[^0-9]/g, "");
-        const chatId = `${formattedPhone}@c.us`;
-        const finalContent = payload.content
-          .replace(/\{\{name\}\}/gi, target.name || "")
-          .replace(/\{\{phone\}\}/gi, target.phone || "")
-          .replace(/\{\{date\}\}/gi, new Date().toLocaleDateString("ar-SA"))
+    const persist = async () => {
+      if (job.dbId) await db.update(scheduledMessages).set({ payload: JSON.stringify(payload) }).where(eq(scheduledMessages.id, job.dbId));
+      await saveCampaign(payload.campaignId, recipients, "sending");
+    };
+    await persist();
+    await runCampaign({ recipients, control: { aborted: false, paused: false }, delay: payload.delayBetweenMessages || 3000,
+      send: async recipient => {
+        const contact = await db.query.contacts.findFirst({ where: eq(contacts.phone, recipient.phone) });
+        if (contact?.isBlocked) throw new Error("جهة الاتصال محظورة");
+        const content = payload.content.replace(/\{\{name\}\}/gi, recipient.name || recipient.phone)
+          .replace(/\{\{phone\}\}/gi, recipient.phone).replace(/\{\{date\}\}/gi, new Date().toLocaleDateString("ar-SA"))
           .replace(/\{\{time\}\}/gi, new Date().toLocaleTimeString("ar-SA"));
-
-        await whatsappService.sendMessage({ to: chatId, message: finalContent });
-        await db.insert(messages).values({
-          messageId: `broadcast-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-          webhookId: "queue-system", senderName: "System (Broadcast)",
-          senderPhone: target.phone, senderPlatform: "whatsapp",
-          content: finalContent, messageType: "text", status: "sent",
-          metadata: { broadcast: true, outbound: true },
-        });
-        sent++;
-        console.log(`✅ Sent ${sent}/${targets.length} to ${target.phone}`);
-        if (i < targets.length - 1) await new Promise(r => setTimeout(r, delay));
-      } catch (error: any) {
-        failed++;
-        console.error(`❌ Failed to send to ${target.phone}:`, error.message);
-      }
-    }
-    console.log(`📢 Broadcast complete: ${sent} sent, ${failed} failed`);
-    this.emit("broadcast:complete", { sent, failed, total: targets.length });
+        await whatsappService.sendMessage({ to: recipient.phone, message: content, mediaUrl: payload.mediaUrl });
+      },
+      persist: async recipient => {
+        await persist();
+        if (recipient.status === "sent") await recordCampaignDelivery(payload.campaignId, recipient, payload.content, payload.mediaUrl).catch(error => console.error("Scheduled campaign log failed:", error.message));
+      },
+    });
+    const outcome = campaignOutcome(recipients);
+    await saveCampaign(payload.campaignId, recipients, outcome);
+    if (recipients.some(r => r.status === "failed")) throw new Error(`فشل إرسال ${recipients.filter(r => r.status === "failed").length} رسالة؛ ستُعاد محاولة الفاشل فقط`);
   }
 
   private async executeReminder(payload: { contactId: number; message: string }) {

@@ -1,3 +1,5 @@
+import { toast } from "@/hooks/use-toast";
+import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 /**
  * Bot Settings Page — Tabs Design (No Accordion)
  * إعدادات البوت مع تصميم Tabs بدلاً من القوائم المنسدلة
@@ -268,6 +270,8 @@ export default function BotSettingsPage() {
   const [showPresets, setShowPresets] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("basic");
 
+  useUnsavedChanges(!!form && !!botSettings && JSON.stringify(form) !== JSON.stringify(botSettings));
+
   useEffect(() => {
     if (botSettings) {
       setForm(botSettings as any);
@@ -275,12 +279,14 @@ export default function BotSettingsPage() {
   }, [botSettings]);
 
   async function handleSave() {
-    if (!form) return;
+    try {
+    if (!form || updateSettings.isPending) return;
     setSaveStatus("saving");
     const { id, updatedAt, ...updateData } = form as any;
     await updateSettings.mutateAsync(updateData);
     setSaveStatus("saved");
     setTimeout(() => setSaveStatus("idle"), 2000);
+    } catch (error: any) { setSaveStatus("idle"); toast({ title: "تعذر الحفظ", description: error.message, variant: "destructive" }); }
   }
 
   function applyPreset(preset: PresetConfig) {
@@ -467,7 +473,7 @@ export default function BotSettingsPage() {
                 <div>
                   <h2 className="text-lg font-bold">{form.isActive ? "البوت مفعّل" : "البوت متوقف"}</h2>
                   <p className="text-sm text-muted-foreground">
-                    {form.isActive ? "البوت يرد على الرسائل تلقائياً" : "البوت لا يرد على أي رسائل حالياً"}
+                    {form.isActive ? "سيُفعّل الرد الآلي بعد حفظ الإعدادات" : "سيُوقف الرد الآلي بعد حفظ الإعدادات"}
                   </p>
                 </div>
               </div>

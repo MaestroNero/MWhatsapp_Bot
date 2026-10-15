@@ -1,4 +1,7 @@
-import { Switch, Route, Redirect } from "wouter";
+import { lazy, Suspense } from "react";
+import { ConfirmProvider } from "@/components/confirm-dialog";
+import { Switch, Route, Redirect, useLocation } from "wouter";
+import { PageErrorBoundary } from "@/components/error-boundary";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -10,24 +13,27 @@ import { ThemeProvider } from "@/lib/theme-provider";
 import NotFound from "@/pages/not-found";
 
 // Pages
-import Dashboard from "./pages/dashboard";
-import Simulator from "./pages/simulator";
-import LoginPage from "./pages/login";
-import RulesPage from "./pages/rules";
-import TemplatesPage from "./pages/templates";
-import ContactsPage from "./pages/contacts";
-import SecurityPage from "./pages/security";
-import SettingsPage from "./pages/settings";
-import BotSettingsPage from "./pages/bot-settings";
-import TelegramSettingsPage from "./pages/telegram-settings";
-import LogsPage from "./pages/logs";
-import AnalyticsPage from "./pages/analytics";
-import WhatsAppPage from "./pages/whatsapp";
-import BroadcastPage from "./pages/broadcast";
-import WorkflowBuilderPage from "./pages/workflow-builder";
-import AIAgentsPage from "./pages/ai-agents";
-import ConversationsPage from "./pages/conversations";
-import ScheduledMessagesPage from "./pages/scheduled-messages";
+const Dashboard = lazy(() => import("./pages/dashboard"));
+const Simulator = lazy(() => import("./pages/simulator"));
+const LoginPage = lazy(() => import("./pages/login"));
+const RulesPage = lazy(() => import("./pages/rules"));
+const TemplatesPage = lazy(() => import("./pages/templates"));
+const ContactsPage = lazy(() => import("./pages/contacts"));
+const SecurityPage = lazy(() => import("./pages/security"));
+const SettingsPage = lazy(() => import("./pages/settings"));
+const BotSettingsPage = lazy(() => import("./pages/bot-settings"));
+const TelegramSettingsPage = lazy(() => import("./pages/telegram-settings"));
+const LogsPage = lazy(() => import("./pages/logs"));
+const AnalyticsPage = lazy(() => import("./pages/analytics"));
+const WhatsAppPage = lazy(() => import("./pages/whatsapp"));
+const BroadcastPage = lazy(() => import("./pages/broadcast"));
+const WorkflowBuilderPage = lazy(() => import("./pages/workflow-builder"));
+const AIAgentsPage = lazy(() => import("./pages/ai-agents"));
+const ConversationsPage = lazy(() => import("./pages/conversations"));
+const ScheduledMessagesPage = lazy(() => import("./pages/scheduled-messages"));
+const InboxPage = lazy(() => import("./pages/inbox"));
+const ChannelsPage = lazy(() => import("./pages/channels"));
+const PublishingPage = lazy(() => import("./pages/publishing"));
 
 const ROLE_RANK: Record<string, number> = { super_admin: 4, admin: 3, moderator: 2, viewer: 1 };
 
@@ -60,7 +66,9 @@ function LoginRoute() {
 }
 
 function Router() {
+  const [location] = useLocation();
   return (
+    <PageErrorBoundary resetKey={location}>
     <Switch>
       <Route path="/login" component={LoginRoute} />
       <Route path="/">{() => <ProtectedRoute component={Dashboard} />}</Route>
@@ -78,10 +86,14 @@ function Router() {
       <Route path="/broadcast">{() => <ProtectedRoute component={BroadcastPage} minRole="moderator" />}</Route>
       <Route path="/workflow">{() => <ProtectedRoute component={WorkflowBuilderPage} minRole="admin" />}</Route>
       <Route path="/ai-agents">{() => <ProtectedRoute component={AIAgentsPage} minRole="admin" />}</Route>
+      <Route path="/inbox">{() => <ProtectedRoute component={InboxPage} />}</Route>
+      <Route path="/publishing">{() => <ProtectedRoute component={PublishingPage} minRole="moderator" />}</Route>
+      <Route path="/channels">{() => <ProtectedRoute component={ChannelsPage} minRole="moderator" />}</Route>
       <Route path="/conversations">{() => <ProtectedRoute component={ConversationsPage} />}</Route>
       <Route path="/scheduled">{() => <ProtectedRoute component={ScheduledMessagesPage} minRole="moderator" />}</Route>
       <Route component={NotFound} />
     </Switch>
+    </PageErrorBoundary>
   );
 }
 
@@ -92,15 +104,15 @@ function RealtimeProvider({ children }: { children: React.ReactNode }) {
 
 function App() {
   return (
-    <ThemeProvider defaultTheme="dark">
+    <ThemeProvider defaultTheme="light">
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
           <WhatsAppProvider>
             <RealtimeProvider>
-              <TooltipProvider>
+              <TooltipProvider><ConfirmProvider>
                 <Toaster />
-                <Router />
-              </TooltipProvider>
+                <Suspense fallback={<div className="min-h-screen flex items-center justify-center text-muted-foreground" role="status">جارٍ فتح الصفحة…</div>}><Router /></Suspense>
+              </ConfirmProvider></TooltipProvider>
             </RealtimeProvider>
           </WhatsAppProvider>
         </AuthProvider>
