@@ -143,7 +143,8 @@ function isNoiseChatPreview(preview: string, type?: string | null): boolean {
   return preview === "إشعار تشفير" || preview === "إشعار النظام";
 }
 
-class WhatsAppService extends EventEmitter {
+export class WhatsAppService extends EventEmitter {
+  readonly providerType = "web" as const;
   private client: any = null;
   private status: WhatsAppStatus = {
     isReady: false,
@@ -169,9 +170,17 @@ class WhatsAppService extends EventEmitter {
   private opLock: Promise<void> = Promise.resolve();
   private refreshingChats = false;
 
-  constructor() {
+  constructor(sessionPath?: string) {
     super();
-    this.sessionPath = process.env.WHATSAPP_SESSION_PATH || "./data/whatsapp-sessions";
+    this.sessionPath =
+      sessionPath ||
+      process.env.WHATSAPP_SESSION_PATH ||
+      "./data/whatsapp-sessions";
+  }
+
+  /** Session filesystem path for this instance (multi-tenant aware) */
+  getSessionPath(): string {
+    return this.sessionPath;
   }
 
   /** Run exclusive against the WhatsApp browser page */
@@ -2139,8 +2148,8 @@ class WhatsAppService extends EventEmitter {
   /**
    * Get current status
    */
-  getStatus(): WhatsAppStatus {
-    return { ...this.status };
+  getStatus(): WhatsAppStatus & { provider: "web" } {
+    return { ...this.status, provider: "web" };
   }
 
   /**

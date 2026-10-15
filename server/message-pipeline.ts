@@ -39,6 +39,8 @@ export interface PipelineDeps {
     dataChanged(entity: string): void;
   };
   wait(ms: number): Promise<void>;
+  /** SaaS usage meter (one message). */
+  recordUsage(): Promise<void>;
 }
 
 let deps: PipelineDeps | null = null;
@@ -85,6 +87,10 @@ async function loadDefaultDeps(): Promise<PipelineDeps> {
       dataChanged: (entity) => ws.emitDataChanged(entity, "updated"),
     },
     wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+    async recordUsage() {
+      const [{ saasService }, { LEGACY_TENANT_ID }] = await Promise.all([import("./saas/service"), import("@shared/saas-schema")]);
+      await saasService.incrementUsage(LEGACY_TENANT_ID, "messages", 1);
+    },
   };
 }
 
@@ -136,6 +142,7 @@ export async function processInbound(msg: InboundMessage): Promise<PipelineResul
   };
   const save = async (fields: { status: string; responseMethod: string; aiResponse?: string | null; matchedRuleId?: number }) => {
     const saved = await storage.createMessage({ ...base, ...fields, aiResponse: fields.aiResponse ?? undefined } as any);
+    await d.recordUsage().catch(() => { /* metering never blocks messaging */ });
     d.emit.newMessage({ ...base, ...fields, id: saved?.id ?? msg.messageId, platform: msg.platform, createdAt: new Date().toISOString() });
     d.emit.dataChanged("inbox");
     try {

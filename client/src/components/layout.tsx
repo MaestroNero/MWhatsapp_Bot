@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
 import {
   LayoutDashboard, Inbox, MessageCircle, Users, Zap, FileText, Send, Clock, Workflow, Bot, BarChart3, Shield,
-  Settings, Smartphone, Sliders, Menu, X, LogOut, ChevronDown, PanelRightClose, PanelRightOpen, Cable, FlaskConical, ScrollText, Megaphone,
+  Settings, Smartphone, Sliders, Menu, X, LogOut, ChevronDown, PanelRightClose, PanelRightOpen, Cable, FlaskConical, ScrollText, Megaphone, Building2,
 } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { channelInfo } from "@shared/channels";
@@ -13,12 +13,12 @@ import { ThemeToggle } from "./theme-toggle";
 import { Button } from "./ui/button";
 import { cn } from "@/lib/utils";
 
-const ranks: Record<string, number> = { viewer: 1, moderator: 2, admin: 3, super_admin: 4 };
-const roleNames: Record<string, string> = { viewer: "مشاهد", moderator: "مشرف", admin: "مدير", super_admin: "مدير أعلى" };
+const ranks: Record<string, number> = { customer: 0, viewer: 1, moderator: 2, admin: 3, super_admin: 4 };
+const roleNames: Record<string, string> = { customer: "عميل", viewer: "مشاهد", moderator: "مشرف", admin: "مدير", super_admin: "مدير أعلى" };
 
 const groups = [
   { title: "مساحة العمل", items: [
-    { href: "/", label: "الرئيسية", icon: LayoutDashboard, role: 1 },
+    { href: "/app", label: "الرئيسية", icon: LayoutDashboard, role: 1 },
     { href: "/inbox", label: "صندوق الوارد", icon: Inbox, role: 1 },
     { href: "/conversations", label: "محادثات واتساب", icon: MessageCircle, role: 1 },
     { href: "/contacts", label: "جهات الاتصال", icon: Users, role: 1 },
@@ -46,6 +46,7 @@ const groups = [
     { href: "/bot-settings", label: "سلوك البوت", icon: Sliders, role: 3 },
     { href: "/security", label: "الحماية", icon: Shield, role: 2 },
     { href: "/settings", label: "الحساب والنظام", icon: Settings, role: 3 },
+    { href: "/admin", label: "إدارة المنصة", icon: Building2, role: 4 },
   ] },
 ];
 
@@ -75,15 +76,15 @@ export function Layout({ children, noPadding }: { children: ReactNode; noPadding
 
   const rank = ranks[user?.role || "viewer"] || 1;
   const allItems = groups.flatMap(g => g.items);
-  const isActive = (href: string) => (href === "/" ? location === "/" : location.startsWith(href));
+  const isActive = (href: string) => location === href || location.startsWith(`${href}/`);
   const title = allItems.find(i => isActive(i.href))?.label || "مساحة العمل";
   const statuses = channels.data ?? [];
 
   const navigation = (compact = false) => <>
-    <Link href="/" className={cn("flex items-center gap-3 px-5 pt-6 pb-5", compact && "justify-center px-0")} aria-label="WMNBot الرئيسية">
+    <Link href="/app" className={cn("flex items-center gap-3 px-5 pt-6 pb-5", compact && "justify-center px-0")} aria-label="NexusFlow الرئيسية">
       <BrandMark />
       {!compact && <span className="leading-tight">
-        <strong className="block font-display text-[17px] font-semibold text-sidebar-accent-foreground">WMNBot</strong>
+        <strong className="block font-display text-[17px] font-semibold text-sidebar-accent-foreground">NexusFlow</strong>
         <span className="text-[11px] text-sidebar-foreground/70">مركز المحادثات الموحد</span>
       </span>}
     </Link>

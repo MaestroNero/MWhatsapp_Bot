@@ -322,6 +322,22 @@ class KeyboardBuilder {
       },
     };
   }
+
+  /**
+   * Workflow order Approve / Reject (Inline)
+   */
+  static orderApproval(orderNumber: string): any {
+    return {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "✅ موافقة", callback_data: `wf_approve:${orderNumber}` },
+            { text: "❌ رفض", callback_data: `wf_reject:${orderNumber}` },
+          ],
+        ],
+      },
+    };
+  }
 }
 
 // ============================================================
@@ -1125,8 +1141,8 @@ class TelegramBotService extends EventEmitter {
         }
 
         text += `\n\n🛒 *الطلبات:*\n`;
-        text += `  ✅ \`/approve_ORD-xxx\` - الموافقة على طلب\n`;
-        text += `  ❌ \`/reject_ORD-xxx\` - رفض طلب\n`;
+        text += `  ✅ \`/approve_ORD-xxx\` - الموافقة على طلب (أو زر ✅ موافقة)\n`;
+        text += `  ❌ \`/reject_ORD-xxx\` - رفض طلب (أو زر ❌ رفض)\n`;
 
         text += `\n\n💡 *نصيحة:* استخدم الأزرار في القائمة للوصول السريع!`;
 
@@ -1890,6 +1906,53 @@ class TelegramBotService extends EventEmitter {
     const messageId = query.message.message_id;
 
     try {
+      // ========================================
+      // Workflow order approve / reject (answer with final result)
+      // ========================================
+      if (data?.startsWith("wf_approve:") || data?.startsWith("wf_reject:")) {
+        const action = data.startsWith("wf_approve:") ? "approve" as const : "reject" as const;
+        const orderNumber = data.split(":").slice(1).join(":").trim();
+
+        if (!orderNumber) {
+          await this.bot.answerCallbackQuery(query.id, {
+            text: "❌ رقم الطلب غير صالح",
+            show_alert: true,
+          });
+          return;
+        }
+
+        try {
+          const { workflowEngine } = await import("../workflow-engine");
+          const result = await workflowEngine.handleAdminAction(orderNumber, action);
+          const emoji = action === "approve" ? "✅" : "❌";
+          const original = query.message?.text || query.message?.caption || "";
+          const stamp = new Date().toLocaleString("ar-SA", { timeZone: "Asia/Riyadh" });
+          const updated =
+            `${original}\n\n━━━━━━━━━━━━━━\n${emoji} تم بواسطة المدير\n${result}\n⏰ ${stamp}`;
+
+          try {
+            await this.bot.editMessageText(updated, {
+              chat_id: chatId,
+              message_id: messageId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          } catch {
+            await this.bot.sendMessage(chatId, result);
+          }
+
+          await this.bot.answerCallbackQuery(query.id, {
+            text: action === "approve" ? "✅ تمت الموافقة — وتم إبلاغ العميل" : "❌ تم الرفض — وتم إبلاغ العميل",
+            show_alert: false,
+          });
+        } catch (error: any) {
+          await this.bot.answerCallbackQuery(query.id, {
+            text: `❌ ${error.message || "فشل المعالجة"}`,
+            show_alert: true,
+          });
+        }
+        return;
+      }
+
       // Answer callback first (remove loading)
       await this.bot.answerCallbackQuery(query.id, {
         text: "⏳ جاري المعالجة...",
@@ -2511,6 +2574,53 @@ class TelegramBotService extends EventEmitter {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * إشعار موافقة على طلب مع أزرار موافقة/رفض مباشرة
+   */
+  async notifyOrderApproval(body: string, orderNumber: string): Promise<boolean> {
+    if (!this.config?.adminChatId) return false;
+
+    const message = `🔔 *طلب موافقة*\n\n${body}`;
+    const keyboard = KeyboardBuilder.orderApproval(orderNumber);
+
+    const targets = new Set<string>();
+    if (this.config.adminChatId) targets.add(this.config.adminChatId);
+    if (this.config.adminChatIds) {
+      for (const id of this.config.adminChatIds.split(",").map((s) => s.trim()).filter(Boolean)) {
+        targets.add(id);
+      }
+    }
+
+    let anyOk = false;
+    for (const chatId of Array.from(targets)) {
+      try {
+        if (this.bot) {
+          await this.bot.sendMessage(chatId, message, {
+            parse_mode: "Markdown",
+            ...keyboard,
+          });
+          anyOk = true;
+        } else if (this.config.token) {
+          const response = await fetch(`https://api.telegram.org/bot${this.config.token}/sendMessage`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: chatId,
+              text: message,
+              parse_mode: "Markdown",
+              reply_markup: keyboard.reply_markup,
+            }),
+          });
+          const data = await response.json() as any;
+          if (data.ok) anyOk = true;
+        }
+      } catch (error) {
+        console.error(`[Telegram Bot] notifyOrderApproval failed for ${chatId}:`, error);
+      }
+    }
+    return anyOk;
   }
 
   /**

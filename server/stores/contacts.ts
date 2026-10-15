@@ -7,8 +7,9 @@ import { AnalyticsStore } from "./analytics";
 
 export class ContactsStore extends AnalyticsStore {
   // --- CONTACTS ---
-  async getContacts(filters?: { search?: string; category?: string; isBlocked?: boolean }) {
+  async getContacts(filters?: { search?: string; category?: string; isBlocked?: boolean; tenantId?: number | null }) {
     const conditions: any[] = [];
+    if (filters?.tenantId != null) conditions.push(eq(contacts.tenantId, filters.tenantId));
     if (filters?.search) conditions.push(or(
       like(contacts.name, `%${filters.search}%`),
       like(contacts.phone, `%${filters.search}%`)
@@ -25,8 +26,10 @@ export class ContactsStore extends AnalyticsStore {
     return c;
   }
 
-  async getContactByPhone(phone: string) {
-    const [c] = await db.select().from(contacts).where(eq(contacts.phone, phone));
+  async getContactByPhone(phone: string, tenantId?: number | null) {
+    const conditions = [eq(contacts.phone, phone)];
+    if (tenantId != null) conditions.push(eq(contacts.tenantId, tenantId));
+    const [c] = await db.select().from(contacts).where(and(...conditions)).limit(1);
     return c;
   }
 

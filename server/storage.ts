@@ -45,6 +45,12 @@ export class DatabaseStorage extends CommerceStore {
     await this.getTelegramConfig();
     await this.getBotSettings();
     await this.seedRulesAndTemplates();
+    try {
+      const { saasService } = await import("./saas/service");
+      await saasService.ensureSeeded();
+    } catch (e) {
+      console.error("[Storage] SaaS seed skipped:", e);
+    }
   }
 
   /**

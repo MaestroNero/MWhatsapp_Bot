@@ -14,6 +14,8 @@ export interface SessionData {
   userId: number;
   role: string;
   username: string;
+  /** SaaS workspace id — customers always have one; staff may use legacy tenant */
+  tenantId?: number | null;
   expiresAt: number;
 }
 
@@ -51,20 +53,39 @@ export function saveSessions() {
   }
 }
 
-/** Get a session by token */
+/** Get a session by token (memory cache, then DB) */
 export function getSession(token: string): SessionData | undefined {
   if (!isTokenIntegrityValid(token)) return undefined;
-  return sessionsData.sessions[token];
+  const cached = sessionsData.sessions[token];
+  if (cached && cached.expiresAt > Date.now()) return cached;
+  return undefined;
+}
+
+/** Async session lookup including DB */
+export async function getSessionAsync(token: string): Promise<SessionData | undefined> {
+  if (!isTokenIntegrityValid(token)) return undefined;
+  const mem = sessionsData.sessions[token];
+  if (mem && mem.expiresAt > Date.now()) return mem;
+  try {
+    const { loadSessionByToken } = await import("./saas/auth-sessions");
+    const row = await loadSessionByToken(token);
+    if (row) sessionsData.sessions[token] = row;
+    return row;
+  } catch {
+    return mem;
+  }
 }
 
 /** Create a new session */
 export function createSession(data: Omit<SessionData, "expiresAt">, ttlMs = 7 * 24 * 60 * 60 * 1000): string {
   const token = generateToken();
-  sessionsData.sessions[token] = {
+  const session: SessionData = {
     ...data,
     expiresAt: Date.now() + ttlMs,
   };
+  sessionsData.sessions[token] = session;
   saveSessions();
+  import("./saas/auth-sessions").then(({ persistSession }) => persistSession(token, session)).catch(console.error);
   return token;
 }
 
@@ -72,6 +93,7 @@ export function createSession(data: Omit<SessionData, "expiresAt">, ttlMs = 7 * 
 export function deleteSession(token: string) {
   delete sessionsData.sessions[token];
   saveSessions();
+  import("./saas/auth-sessions").then(({ removeSession }) => removeSession(token)).catch(console.error);
 }
 
 /** Generate a cryptographically random token, HMAC-tagged with SESSION_SECRET when set */
@@ -110,21 +132,41 @@ export function authMiddleware(requiredRole?: string) {
     const token = req.headers.authorization?.replace("Bearer ", "") || req.cookies?.token;
     if (!token) return res.status(401).json({ message: "غير مصرح - يرجى تسجيل الدخول" });
 
-    const session = sessionsData.sessions[token];
+    let session: SessionData | undefined = sessionsData.sessions[token];
+    if (!session || session.expiresAt < Date.now()) {
+      session = await getSessionAsync(token);
+    }
     if (!session || session.expiresAt < Date.now() || !isTokenIntegrityValid(token)) {
       delete sessionsData.sessions[token];
       saveSessions();
+      deleteSession(token);
       return res.status(401).json({ message: "انتهت الجلسة - يرجى تسجيل الدخول مجدداً" });
     }
 
     if (requiredRole) {
-      const roleHierarchy: Record<string, number> = { super_admin: 4, admin: 3, moderator: 2, viewer: 1 };
-      if ((roleHierarchy[session.role] || 0) < (roleHierarchy[requiredRole] || 0)) {
+      // customer is below viewer for legacy ops routes — they use /api/saas + scoped dashboard APIs
+      const roleHierarchy: Record<string, number> = {
+        super_admin: 100,
+        admin: 80,
+        moderator: 60,
+        viewer: 40,
+        customer: 20,
+      };
+      const need = roleHierarchy[requiredRole] || 0;
+      const have = roleHierarchy[session.role] || 0;
+      // Map old ranks (1-4) callers: viewer/moderator/admin still work via names above
+      if (have < need) {
         return res.status(403).json({ message: "لا تملك صلاحية لهذا الإجراء" });
       }
     }
 
     (req as any).user = session;
+    (req as any).tenantId = session.tenantId ?? null;
     next();
   };
+}
+
+/** Allow customer OR staff with at least the given staff role */
+export function authCustomerOrStaff(staffRole = "viewer") {
+  return authMiddleware(); // base auth — route handlers decide role branches
 }

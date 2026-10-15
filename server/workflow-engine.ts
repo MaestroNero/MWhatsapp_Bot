@@ -39,6 +39,7 @@ interface StepConfig {
   gotoStep?: number;          // For goto_step
   productCategory?: string;   // For product listing
   menuItems?: { label: string; value: string }[]; // For menu-style options
+  createOrder?: boolean;      // For admin_approval: whether to create an order (default true)
   [key: string]: any;
 }
 
@@ -51,6 +52,14 @@ interface ProcessResult {
 }
 
 const MAX_GOTO_DEPTH = 50;
+
+/** كلمات يخرج بها العميل من الجلسة بدون ما تضيع الرسالة التالية */
+const EXIT_KEYWORDS = new Set([
+  "الغاء", "إلغاء", "الغاء.", "إلغاء.",
+  "cancel", "exit", "quit", "stop",
+  "خروج", "وقف", "ايقاف", "إيقاف",
+  "0",
+]);
 
 // ========================
 // WORKFLOW ENGINE
@@ -74,6 +83,11 @@ class WorkflowEngine {
     }
   }
 
+  private isExitKeyword(content: string): boolean {
+    const t = content.trim().toLowerCase();
+    return EXIT_KEYWORDS.has(t) || EXIT_KEYWORDS.has(content.trim());
+  }
+
   /**
    * Check if an incoming message triggers any workflow
    * Returns the response to send, or null if no workflow matched
@@ -91,6 +105,16 @@ class WorkflowEngine {
         const activeSession = await storage.getActiveSessionForPhone(phone);
 
         if (activeSession) {
+          // Exit keyword cancels the session cleanly
+          if (this.isExitKeyword(content)) {
+            await this.endSession(activeSession.id, "cancelled");
+            return {
+              response: "✅ تم إلغاء العملية. تقدر تبدأ من جديد بأي كلمة مفتاحية.",
+              sessionEnded: true,
+              handled: true,
+            };
+          }
+
           const result = await this.resumeSession(activeSession, content, senderName);
           return { ...result, handled: true };
         }
@@ -183,6 +207,7 @@ class WorkflowEngine {
       _phone: phone,
       _name: senderName || phone,
       _startedAt: new Date().toISOString(),
+      _workflowName: workflow.name,
     };
 
     const session = await storage.createWorkflowSession({
@@ -206,6 +231,64 @@ class WorkflowEngine {
   }
 
   /**
+   * Match user reply against option list (number, exact, or soft contains)
+   */
+  private matchOption(userReply: string, options: string[]): string | null {
+    const reply = userReply.trim();
+    if (!reply) return null;
+
+    const optionIndex = parseInt(reply, 10) - 1;
+    if (!Number.isNaN(optionIndex) && String(optionIndex + 1) === reply && optionIndex >= 0 && optionIndex < options.length) {
+      return options[optionIndex];
+    }
+
+    const lower = reply.toLowerCase();
+    const exact = options.find((o) => o.toLowerCase() === lower);
+    if (exact) return exact;
+
+    // Soft match: unique contains either way
+    const soft = options.filter((o) => {
+      const ol = o.toLowerCase();
+      return ol.includes(lower) || lower.includes(ol);
+    });
+    if (soft.length === 1) return soft[0];
+
+    return null;
+  }
+
+  /**
+   * Resolve options for collect_input — uses config, menuItems, or previous list_products
+   * @param preferActive when resuming a wait, reuse the exact list shown to the customer
+   */
+  private resolveOptions(
+    config: StepConfig | null,
+    variables: Record<string, string>,
+    preferActive: boolean = false
+  ): string[] {
+    if (preferActive && variables._activeOptions) {
+      try {
+        const active = JSON.parse(variables._activeOptions);
+        if (Array.isArray(active) && active.length > 0) return active.map(String);
+      } catch { /* ignore */ }
+    }
+    if (config?.options && config.options.length > 0) {
+      return config.options.map((o) => this.replaceVars(String(o), variables));
+    }
+    if (config?.menuItems && config.menuItems.length > 0) {
+      return config.menuItems.map((m) => this.replaceVars(m.label || m.value, variables));
+    }
+    if (variables._productOptions) {
+      try {
+        const parsed = JSON.parse(variables._productOptions);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map(String);
+        }
+      } catch { /* ignore */ }
+    }
+    return [];
+  }
+
+  /**
    * Resume an existing session when user sends a reply
    */
   private async resumeSession(
@@ -217,6 +300,8 @@ class WorkflowEngine {
     const variables = this.parseJSON(session.variables) || {};
     
     if (senderName) variables._name = senderName;
+    variables._lastReply = userReply;
+    variables._lastActivityAt = new Date().toISOString();
 
     // Find current step
     const currentStepIndex = steps.findIndex(s => s.id === session.currentStepId);
@@ -232,35 +317,54 @@ class WorkflowEngine {
     if (session.status === "waiting_reply") {
       // The current step was a collect_input or wait_for_reply
       if (currentStep.type === "collect_input") {
-        // Validate input
-        if (config?.options && config.options.length > 0) {
-          // Check if reply matches one of the options (by number or text)
-          const optionIndex = parseInt(userReply) - 1;
-          let matchedOption: string | null = null;
-          
-          if (optionIndex >= 0 && optionIndex < config.options.length) {
-            matchedOption = config.options[optionIndex];
-          } else {
-            matchedOption = config.options.find((o: string) => 
-              o.toLowerCase() === userReply.toLowerCase()
-            ) || null;
-          }
+        const options = this.resolveOptions(config, variables, true);
+
+        if (options.length > 0) {
+          const matchedOption = this.matchOption(userReply, options);
           
           if (!matchedOption) {
-            // Invalid input — re-ask
-            const invalidMsg = config.invalidMessage || `❌ اختيار غير صحيح. الرجاء اختيار رقم من 1 إلى ${config.options.length}`;
+            const invalidMsg = config.invalidMessage
+              || `❌ اختيار غير صحيح. الرجاء اختيار رقم من 1 إلى ${options.length}\nأو اكتب «إلغاء» للخروج.`;
+            // Keep waiting — touch activity so session doesn't look stuck
+            await storage.updateWorkflowSession(session.id, {
+              variables: JSON.stringify(variables),
+              status: "waiting_reply",
+              currentStepId: currentStep.id,
+            });
             return { response: this.replaceVars(invalidMsg, variables), sessionEnded: false };
           }
           
-          // Store the selected option
-          if (config.variableName) {
-            variables[config.variableName] = matchedOption;
+          const varName = config.variableName || "selectedProduct";
+          variables[varName] = matchedOption;
+
+          // Convenience aliases for product flows
+          const usedProducts = !!variables._productOptions;
+          if (varName === "selectedProduct" || usedProducts) {
+            variables.selectedProduct = matchedOption;
+            variables.product = matchedOption;
+            if (variables._productPrices) {
+              try {
+                const prices = JSON.parse(variables._productPrices) as Record<string, string>;
+                if (prices[matchedOption]) {
+                  variables.totalPrice = prices[matchedOption];
+                }
+              } catch { /* ignore */ }
+            }
+          }
+
+          // Don't leak option lists into later questions
+          delete variables._activeOptions;
+          if (usedProducts) {
+            delete variables._productOptions;
           }
         } else if (config?.validationRegex) {
           try {
             const regex = new RegExp(config.validationRegex);
             if (!regex.test(userReply)) {
-              const invalidMsg = config.invalidMessage || "❌ الإدخال غير صالح. حاول مرة أخرى.";
+              const invalidMsg = config.invalidMessage || "❌ الإدخال غير صالح. حاول مرة أخرى.\nأو اكتب «إلغاء» للخروج.";
+              await storage.updateWorkflowSession(session.id, {
+                variables: JSON.stringify(variables),
+              });
               return { response: this.replaceVars(invalidMsg, variables), sessionEnded: false };
             }
           } catch { /* skip validation if regex is invalid */ }
@@ -298,9 +402,13 @@ class WorkflowEngine {
     }
 
     if (session.status === "waiting_approval") {
-      // User sent a message while waiting for admin approval
+      // User sent a message while waiting for admin approval — keep session alive
+      await storage.updateWorkflowSession(session.id, {
+        variables: JSON.stringify(variables),
+      });
+      const orderHint = variables._orderNumber ? ` (طلب ${variables._orderNumber})` : "";
       return { 
-        response: "⏳ طلبك قيد المراجعة من الإدارة. سيتم إبلاغك فور الرد.", 
+        response: `⏳ طلبك قيد المراجعة من الإدارة${orderHint}. سيتم إبلاغك فور الرد.\n\n💡 اكتب «إلغاء» لإلغاء الطلب.`, 
         sessionEnded: false 
       };
     }
@@ -380,17 +488,39 @@ class WorkflowEngine {
           break;
         }
 
+        case "end_flow": {
+          const msg = this.replaceVars(config?.message || "", variables);
+          if (msg) responses.push(msg);
+          await storage.updateWorkflowSession(session.id, {
+            variables: JSON.stringify(variables),
+          });
+          await this.endSession(session.id, "completed");
+          return {
+            response: responses.length > 0 ? responses.join("\n\n") : null,
+            sessionEnded: true,
+            handled: true,
+          };
+        }
+
         case "collect_input":
         case "wait_for_reply": {
           // Send prompt message first
           let promptMsg = this.replaceVars(config?.message || "", variables);
+          const options = this.resolveOptions(config, variables);
           
           // If there are options, format them as a numbered list
-          if (config?.options && config.options.length > 0) {
-            const optionsList = config.options
-              .map((opt: string, idx: number) => `${idx + 1}. ${this.replaceVars(opt, variables)}`)
+          if (options.length > 0) {
+            // Persist resolved options so resume matches the same list
+            variables._activeOptions = JSON.stringify(options);
+            const optionsList = options
+              .map((opt: string, idx: number) => `${idx + 1}. ${opt}`)
               .join("\n");
             promptMsg = promptMsg ? `${promptMsg}\n\n${optionsList}` : optionsList;
+            if (!promptMsg.includes("إلغاء") && !promptMsg.includes("الغاء")) {
+              promptMsg += `\n\n0️⃣ إلغاء`;
+            }
+          } else {
+            delete variables._activeOptions;
           }
           
           if (promptMsg) responses.push(promptMsg);
@@ -465,32 +595,60 @@ class WorkflowEngine {
             variables
           );
           
-          // Create an order if applicable
+          const shouldCreateOrder = config?.createOrder !== false;
           const orderNumber = `ORD-${Date.now().toString(36).toUpperCase()}`;
           const productName = variables.selectedProduct || variables.product || "";
           
-          try {
-            await storage.createOrder({
-              orderNumber,
-              phone: session.phone,
-              customerName: variables._name || session.phone,
-              productName: productName,
-              status: "admin_review",
-              workflowSessionId: session.id,
-            } as any);
-          } catch (e) {
-            console.error("[WorkflowEngine] Order creation error:", e);
+          if (shouldCreateOrder) {
+            try {
+              await storage.createOrder({
+                orderNumber,
+                phone: session.phone,
+                customerName: variables._name || session.phone,
+                productName: productName,
+                totalPrice: variables.totalPrice || "",
+                status: "admin_review",
+                workflowSessionId: session.id,
+              } as any);
+            } catch (e) {
+              console.error("[WorkflowEngine] Order creation error:", e);
+            }
+            variables._orderNumber = orderNumber;
+          } else {
+            variables._orderNumber = orderNumber;
+            // Still create a lightweight order so approve/reject callbacks work
+            try {
+              await storage.createOrder({
+                orderNumber,
+                phone: session.phone,
+                customerName: variables._name || session.phone,
+                productName: productName || variables._workflowName || "موافقة",
+                status: "admin_review",
+                workflowSessionId: session.id,
+              } as any);
+            } catch (e) {
+              console.error("[WorkflowEngine] Order creation error:", e);
+            }
           }
 
-          variables._orderNumber = orderNumber;
-          
-          // Send to Telegram admin
-          const telegramText = `${approvalMsg}\n\n📦 رقم الطلب: ${orderNumber}\n🛒 المنتج: ${productName}\n\n✅ للموافقة أرسل: /approve_${orderNumber}\n❌ للرفض أرسل: /reject_${orderNumber}`;
+          // Send to Telegram admin WITH inline approve/reject buttons
+          const productLine = productName ? `\n🛒 المنتج: ${productName}` : "";
+          const priceLine = variables.totalPrice ? `\n💰 المبلغ: ${variables.totalPrice}` : "";
+          const telegramText =
+            `${approvalMsg}\n\n📦 رقم الطلب: ${orderNumber}${productLine}${priceLine}\n\n👇 اضغط زر الموافقة أو الرفض:`;
           
           try {
-            await telegramBot.notifyAdmin("طلب موافقة", telegramText);
+            await telegramBot.notifyOrderApproval(telegramText, orderNumber);
           } catch (e) {
             console.error("[WorkflowEngine] Telegram notify error:", e);
+            try {
+              await telegramBot.notifyAdmin(
+                "طلب موافقة",
+                `${telegramText}\n\n✅ /approve_${orderNumber}\n❌ /reject_${orderNumber}`
+              );
+            } catch (e2) {
+              console.error("[WorkflowEngine] Telegram fallback notify error:", e2);
+            }
           }
 
           // Tell the user their request is being reviewed
@@ -500,22 +658,24 @@ class WorkflowEngine {
           );
           if (userMsg) responses.push(userMsg);
 
-          // Update session to waiting_approval
+          // Update session to waiting_approval — extend expiry so it doesn't die mid-review
           await storage.updateWorkflowSession(session.id, {
             currentStepId: step.id,
             status: "waiting_approval",
             variables: JSON.stringify(variables),
+            expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
           });
 
           return { 
             response: responses.join("\n\n"), 
             sessionEnded: false,
-            action: "waiting_approval" 
+            action: "waiting_approval",
+            handled: true,
           };
         }
 
         case "send_payment": {
-          const amount = config?.paymentAmount || "";
+          const amount = config?.paymentAmount || variables.totalPrice || "";
           const currency = config?.currency || "";
           const paymentMsg = this.replaceVars(
             config?.paymentDetails || "💰 يرجى تحويل المبلغ {{paymentAmount}} {{currency}} إلى الحساب التالي:\n[تفاصيل الحساب]",
@@ -630,8 +790,13 @@ class WorkflowEngine {
               const header = this.replaceVars(config?.message || "📋 المنتجات المتاحة:", variables);
               responses.push(`${header}\n\n${listMsg}`);
               
-              // Store product names as options for next collect_input
+              // Store product names + prices for next collect_input (auto-wired)
               variables._productOptions = JSON.stringify(productList.map(p => p.name));
+              const priceMap: Record<string, string> = {};
+              for (const p of productList) {
+                if (p.price) priceMap[p.name] = p.price;
+              }
+              variables._productPrices = JSON.stringify(priceMap);
             } else {
               responses.push("عذراً، لا توجد منتجات متاحة حالياً.");
             }
@@ -655,11 +820,12 @@ class WorkflowEngine {
     return {
       response: responses.length > 0 ? responses.join("\n\n") : null,
       sessionEnded: true,
+      handled: true,
     };
   }
 
   /**
-   * Handle admin approval/rejection from Telegram
+   * Handle admin approval/rejection from Telegram (commands or buttons)
    */
   async handleAdminAction(orderNumber: string, action: "approve" | "reject", adminNote?: string): Promise<string> {
     try {
@@ -700,7 +866,6 @@ class WorkflowEngine {
             
             // Send the response on the customer's own channel
             if (result.response) {
-              // Import whatsappService dynamically to avoid circular deps
               try {
                 const { sendToContact } = await import("./channels/registry");
                 const sent = await sendToContact(session.phone, result.response);
@@ -710,6 +875,8 @@ class WorkflowEngine {
               }
             }
           }
+        } else if (session && session.status !== "waiting_approval") {
+          return `⚠️ الجلسة المرتبطة ليست بانتظار الموافقة (الحالة: ${session.status})`;
         }
       }
 

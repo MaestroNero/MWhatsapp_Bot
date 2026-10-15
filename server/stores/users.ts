@@ -21,6 +21,11 @@ export class UsersStore {
     return user;
   }
 
+  async getUserByEmail(email: string) {
+    const [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase()));
+    return user;
+  }
+
   async createUser(data: InsertUser) {
     const hashed = hashPassword(data.password);
     const result = await db.insert(users).values({ ...data, password: hashed });

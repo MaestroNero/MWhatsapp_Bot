@@ -9,12 +9,19 @@ export class WorkflowsStore extends SettingsStore {
   // ========================
   // WORKFLOWS
   // ========================
-  async getWorkflows() {
+  async getWorkflows(tenantId?: number | null) {
+    if (tenantId != null) {
+      return db.select().from(workflows).where(eq(workflows.tenantId, tenantId)).orderBy(desc(workflows.createdAt));
+    }
     return db.select().from(workflows).orderBy(desc(workflows.createdAt));
   }
 
-  async getActiveWorkflows() {
-    return db.select().from(workflows).where(eq(workflows.isActive, true));
+  async getActiveWorkflows(tenantId?: number | null) {
+    const base = eq(workflows.isActive, true);
+    if (tenantId != null) {
+      return db.select().from(workflows).where(and(base, eq(workflows.tenantId, tenantId)));
+    }
+    return db.select().from(workflows).where(base);
   }
 
   async getWorkflow(id: number) {

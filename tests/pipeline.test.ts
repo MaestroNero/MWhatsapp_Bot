@@ -71,6 +71,7 @@ function harness(overrides: { rule?: any; contact?: any; blocked?: any; paused?:
     notifyAdmin: async () => {},
     emit: { newMessage: () => {}, stats: () => {}, dataChanged: () => {} },
     wait: async () => {},
+    recordUsage: async () => {},
   };
   setPipelineDeps(deps);
   return { saved, sent, blocks };

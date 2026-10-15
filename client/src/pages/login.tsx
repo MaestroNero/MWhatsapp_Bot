@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useLocation } from "wouter";
+import { Link, useLocation } from "wouter";
 import { Loader2 } from "lucide-react";
 import { CHANNELS } from "@shared/channels";
 import { useAuth } from "@/lib/auth";
@@ -21,8 +21,8 @@ export default function LoginPage() {
     setError("");
     setLoading(true);
     try {
-      await login(username, password);
-      setLocation("/");
+      const { homePath } = await login(username, password);
+      setLocation(homePath);
     } catch (err: any) {
       setError(err.message || "اسم المستخدم أو كلمة المرور غير صحيحة.");
     } finally {
@@ -34,13 +34,13 @@ export default function LoginPage() {
     <div dir="rtl" className="grid min-h-screen bg-background lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
       <main className="flex items-center justify-center p-6 sm:p-10">
         <div className="w-full max-w-sm">
-          <div className="mb-10 flex items-center gap-3">
+          <Link href="/" className="mb-10 flex items-center gap-3">
             <svg width="40" height="40" viewBox="0 0 36 36" aria-hidden>
               <rect width="36" height="36" rx="10" fill="hsl(var(--primary))" />
               <path d="M10 12.5a3.5 3.5 0 0 1 3.5-3.5h9a3.5 3.5 0 0 1 3.5 3.5v5a3.5 3.5 0 0 1-3.5 3.5H16l-4 3v-3.4a3.5 3.5 0 0 1-2-3.1z" fill="#16183A" />
             </svg>
-            <span className="font-display text-xl font-semibold">WMNBot</span>
-          </div>
+            <span className="font-display text-xl font-semibold">NexusFlow</span>
+          </Link>
 
           <h1 className="text-[28px] leading-tight">تسجيل الدخول</h1>
           <p className="mt-2 text-sm text-muted-foreground">ادخل لمتابعة محادثات عملائك من كل القنوات.</p>
@@ -63,6 +63,11 @@ export default function LoginPage() {
               {loading ? <Loader2 className="animate-spin" /> : "دخول"}
             </Button>
           </form>
+
+          <div className="mt-6 flex justify-between text-sm text-muted-foreground">
+            <Link href="/forgot-password" className="hover:text-foreground">نسيت كلمة المرور؟</Link>
+            <Link href="/register" className="hover:text-foreground">إنشاء حساب</Link>
+          </div>
         </div>
       </main>
 

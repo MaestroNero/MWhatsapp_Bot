@@ -11,10 +11,12 @@ export class MessagesStore extends UsersStore {
     status?: string;
     search?: string;
     conversationId?: string;
+    tenantId?: number | null;
     limit?: number;
     offset?: number;
   }) {
     const conditions: any[] = [];
+    if (filters?.tenantId != null) conditions.push(eq(messages.tenantId, filters.tenantId));
     if (filters?.platform) conditions.push(eq(messages.senderPlatform, filters.platform));
     if (filters?.status) conditions.push(eq(messages.status, filters.status));
     if (filters?.conversationId) conditions.push(eq(messages.conversationId, filters.conversationId));

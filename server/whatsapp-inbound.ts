@@ -447,6 +447,13 @@ export async function handleWhatsAppMessage(msg: WhatsAppMessage): Promise<strin
         metadata,
       });
 
+      // SaaS usage meter (legacy/primary tenant by default)
+      try {
+        const { saasService } = await import("./saas/service");
+        const { LEGACY_TENANT_ID } = await import("@shared/saas-schema");
+        await saasService.incrementUsage(LEGACY_TENANT_ID, "messages", 1);
+      } catch { /* non-blocking */ }
+
       // Emit real-time event to all connected clients
       emitNewMessage({
         id: savedMsg?.id || msg.id,
