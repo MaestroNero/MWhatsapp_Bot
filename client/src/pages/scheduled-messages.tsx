@@ -763,7 +763,7 @@ export default function ScheduledMessagesPage() {
                         <input type="tel" value={formData.phone}
                           onChange={(e) => setFormData({ ...formData, phone: e.target.value, contactId: "" })}
                           className="w-full bg-input border border-border rounded-lg px-3 py-2"
-                          placeholder="مثال: 967779302033"
+                          placeholder="مثال: 967700000001"
                           required dir="ltr"
                         />
                       ) : (

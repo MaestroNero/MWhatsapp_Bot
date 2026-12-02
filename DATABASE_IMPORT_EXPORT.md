@@ -177,7 +177,7 @@ mysql -u root -p < backups/nexusflow_20260307_103045.sql
 - **evt_clean_old_audit_logs** - تنظيف السجلات القديمة (شهرياً)
 
 ### البيانات الافتراضية:
-- ✅ مستخدم Admin (username: admin, password: admin123)
+- لا يُشحن حساب افتراضي. أنشئ المدير محلياً عبر `scripts/bootstrap-admin.ts`
 - ✅ 5 قوالب رسائل جاهزة
 - ✅ 5 قواعد كلمات مفتاحية
 - ✅ إعدادات افتراضية للبوت وTelegram وAI

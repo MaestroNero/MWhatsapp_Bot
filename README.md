@@ -1,349 +1,216 @@
-# 🚀 WMNBot - Chat Enhancement System
+# WMNBot
 
-نظام متكامل لإدارة المحادثات والردود التلقائية عبر WhatsApp و Telegram مع ذكاء اصطناعي متقدم.
+Unified inbox and automation for WhatsApp, Telegram, Messenger, and Instagram, with keyword rules, workflows, and an optional multi-tenant SaaS layer.
 
-> **SaaS Layer:** المنصة تدعم الآن تسجيل العملاء، الخطط، الاشتراكات، لوحة عميل `/dashboard`، ولوحة Super Admin `/admin`، مع موقع عام على `/`.  
-> التفاصيل: [`docs/SAAS.md`](./docs/SAAS.md)
-
-[![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)](https://github.com/yourusername/chat-enhance)
+[![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)](https://github.com/MaestroNero/chat_enhance)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-brightgreen.svg)](https://nodejs.org)
 [![MySQL](https://img.shields.io/badge/mysql-%3E%3D8.0-orange.svg)](https://www.mysql.com)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-## 📋 المحتويات
+Original author: **[Maestro Nero](https://github.com/MaestroNero)**. You may use, modify, and redistribute this project under the [MIT License](LICENSE). Keep the copyright notice and this attribution in any substantial copy.
 
-- [نظرة عامة](#نظرة-عامة)
-- [الميزات الرئيسية](#الميزات-الرئيسية)
-- [المتطلبات](#المتطلبات)
-- [التثبيت](#التثبيت)
-- [الإعداد](#الإعداد)
-- [بنية المشروع](#بنية-المشروع)
-- [قاعدة البيانات](#قاعدة-البيانات)
-- [بوت Telegram](#بوت-telegram)
-- [متغيرات البيئة](#متغيرات-البيئة)
-- [API السريع](#api-السريع)
+Screenshots below are from a local run loaded with the fictional demo database. They contain no real customers, phone numbers, or credentials.
 
----
+## Screenshots
 
-## 🌟 نظرة عامة
+| | |
+|---|---|
+| Public site | Login |
+| ![Public homepage](docs/screenshots/01-home.png) | ![Login](docs/screenshots/02-login.png) |
+| Operations dashboard | Unified inbox |
+| ![Dashboard](docs/screenshots/04-dashboard.png) | ![Inbox](docs/screenshots/05-inbox.png) |
+| Keyword rules | Contacts |
+| ![Rules](docs/screenshots/06-rules.png) | ![Contacts](docs/screenshots/07-contacts.png) |
+| Analytics | Platform admin |
+| ![Analytics](docs/screenshots/08-analytics.png) | ![Admin](docs/screenshots/03-admin.png) |
 
-**WMNBot** هو نظام شامل لإدارة المحادثات يجمع بين:
+## What it does
 
-| الرمز | الوصف |
-|-------|-------|
-| 💬 | **ردود تلقائية ذكية** مدعومة بالذكاء الاصطناعي (OpenAI / GitHub Copilot) |
-| 📱 | **تكامل WhatsApp** كامل عبر WhatsApp Web |
-| 🤖 | **بوت Telegram** متطور مع أزرار تفاعلية وتوجيه رسائل بكلمات مفتاحية |
-| 📊 | **تحليلات وإحصائيات** متقدمة في الوقت الفعلي |
-| 🔒 | **أمان متعدد المستويات**: مكافحة الإسبام، حظر الكلمات، TFA |
-| 🎯 | **محرك قواعد** قابل للتخصيص بالكامل |
-| 🔄 | **Workflow Builder** لبناء تدفقات المحادثة |
-| 🛒 | **إدارة منتجات وطلبات** |
-| 📅 | **رسائل مجدولة وإذاعة جماعية** |
+Every channel goes through the same pipeline: contact lookup, blocks, blocked words, staff handoff, workflows, keyword rules, optional AI, then a reply on the same channel.
 
----
-
-## ✨ الميزات الرئيسية
-
-### 📥 صندوق الوارد الموحد والقنوات
-
-كل القنوات تمر على نفس المحرك (`server/message-pipeline.ts`): جهة الاتصال، الحظر، الكلمات المحظورة، التحويل لموظف، التدفقات، قواعد الرد، الذكاء الاصطناعي، ثم الرد عبر نفس القناة.
-
-| القناة | طريقة الربط | المفتاح في جهات الاتصال |
+| Channel | How it connects | Contact key |
 |---|---|---|
-| واتساب | رمز QR من صفحة «اتصال واتساب» | رقم الهاتف |
-| تليجرام | العملاء يراسلون البوت في محادثة خاصة (غير المشرفين) | `tg:<chat id>` |
-| ماسنجر | صفحة «القنوات» ← رمز الصفحة + سر التطبيق | `fb:<PSID>` |
-| إنستقرام | حساب احترافي مرتبط بنفس الصفحة | `ig:<IGSID>` |
+| WhatsApp | QR from the WhatsApp page, or the official Cloud API | phone, or `wa:<number>` for Cloud API |
+| Telegram | Customers message the bot in a private chat | `tg:<chat id>` |
+| Messenger | Page token and app secret on the Channels page | `fb:<PSID>` |
+| Instagram | Professional account linked to the same page | `ig:<IGSID>` |
 
-**ربط ميتا (ماسنجر + إنستقرام):**
-1. أنشئ تطبيقاً في [Meta for Developers](https://developers.facebook.com/apps) وأضف منتجي Messenger وInstagram.
-2. من صفحة «القنوات» الصق رمز وصول الصفحة وسر التطبيق، ثم احفظ.
-3. انسخ «رابط الاستقبال» و«رمز التحقق» إلى إعداد Webhooks في ميتا واشترك في `messages` و`messaging_postbacks`.
-4. للاستخدام العام يحتاج التطبيق مراجعة ميتا (App Review) لصلاحيات الرسائل.
+The SaaS layer adds customer signup, plans, subscriptions, a customer home at `/dashboard`, and a super-admin home at `/admin`. Details: [`docs/SAAS.md`](docs/SAAS.md).
 
-**واتساب الرسمي (Cloud API):** يعمل بجانب رقم QR كقناة مستقلة (`wa:<رقم>`). من صفحة «القنوات» أدخل Phone number ID ورمز وصول دائم، وانسخ رابط `/api/channels/whatsapp-cloud/webhook` ورمز التحقق إلى إعداد WhatsApp في ميتا. الرد الحر متاح خلال 24 ساعة من آخر رسالة للعميل.
+## Features
 
-### النشر على المنصات
-صفحة «النشر على المنصات» تنشر منشوراً واحداً على صفحة فيسبوك وإنستقرام (يتطلب صورة برابط عام) وقناة تليجرام (البوت مشرف في القناة)، فوراً أو بجدولة. المجدول يُفحص كل 30 ثانية؛ كل وجهة تُحفظ نتيجتها على حدة، وإعادة المحاولة تشمل الفاشلة فقط. جدول `social_posts` يُنشأ تلقائياً.
+- Unified inbox and per-channel reply
+- Keyword rules, templates, and a visual workflow builder
+- Scheduled messages and broadcasts
+- Spam controls, blocked words, audit log
+- Optional OpenAI-compatible replies
+- Social publishing to a Facebook Page, Instagram, and a Telegram channel
+- Products and orders on the contact profile
 
-### ملف العميل والطلبات
-لوحة جانبية في صندوق الوارد تعرض بيانات العميل وطلباته من أي قناة. ردود التدفقات (موافقة الطلب، إرسال صورة) تصل للعميل عبر قناته نفسها.
+## Requirements
 
-جدول `channel_connections` يُنشأ تلقائياً عند تشغيل الخادم (أو يدوياً: `migrations/add_channel_connections.sql`).
+| Requirement | Minimum |
+|---|---|
+| Node.js | 18 |
+| MySQL or MariaDB | 8.0 / 10.6 |
+| npm | 9 |
 
-**واجهات API:** `GET /api/channels` · `GET|PUT /api/channels/meta` · `GET|POST /api/channels/meta/webhook` · `GET /api/inbox/conversations` · `GET /api/inbox/conversations/:id/messages` · `POST /api/inbox/conversations/:id/reply` · `GET /api/inbox/volume` · `GET /api/inbox/analytics` · `GET /api/inbox/conversations/:id/profile` · `GET|PUT /api/channels/whatsapp-cloud` · `GET|POST /api/channels/whatsapp-cloud/webhook` · `GET|POST /api/posts` · `POST /api/posts/:id/retry` · `POST /api/posts/:id/publish-now` · `DELETE /api/posts/:id` · `GET|PUT /api/posts/settings`
-
-## 🤖 بوت Telegram المتطور (v2.1)
-- ✅ **18+ أمر** للتحكم الكامل بالنظام من Telegram
-- ✅ **توجيه رسائل تلقائي** بناءً على كلمات مفتاحية من WhatsApp → Telegram
-- ✅ **أزرار Reply Keyboard و Inline Keyboards** تفاعلية
-- ✅ لوحة تحكم Dashboard تفاعلية
-- ✅ إدارة جهات الاتصال مباشرة من Telegram
-- ✅ إرسال رسائل لـ WhatsApp بامر `/reply`
-- ✅ بث جماعي Broadcast عبر Telegram
-- ✅ تقارير يومية وأسبوعية
-- ✅ دعم متعدد الأدمن (admin_chat_ids)
-- ✅ إعادة تحميل الإعدادات تلقائياً من قاعدة البيانات
-
-### 📱 WhatsApp Integration
-- ✅ اتصال مباشر عبر WhatsApp Web (baileys)
-- ✅ ردود تلقائية بالذكاء الاصطناعي
-- ✅ دعم المجموعات مع إعدادات منفصلة
-- ✅ إدارة متعددة الجلسات
-- ✅ إرسال صور، فيديو، مستندات
-
-### 🧠 محرك الذكاء الاصطناعي
-- ✅ دعم OpenAI (gpt-4o-mini و gpt-4o)
-- ✅ دعم GitHub Copilot
-- ✅ System Prompt قابل للتخصيص
-- ✅ ذاكرة المحادثة (Context Tracking)
-
-### 🔒 الأمان ومكافحة الإسبام
-- ✅ حد رسائل في الدقيقة/الساعة
-- ✅ كشف رسائل مكررة
-- ✅ قائمة كلمات محظورة
-- ✅ نظام تحذيرات وحظر تلقائي
-- ✅ سجل مراجعة (Audit Log)
-- ✅ تشفير الجلسات | 2FA
-
-### ⚙️ الأتمتة
-- ✅ محرك قواعد الكلمات المفتاحية متعدد الشروط
-- ✅ ردود عشوائية بين أكثر من رد
-- ✅ Workflow Builder مرئي
-- ✅ جدولة رسائل ومهام متكررة
-- ✅ رسائل ترحيب / وداع / انتظار تلقائية
-- ✅ ردود خارج ساعات العمل
-
----
-
-## 📦 المتطلبات
-
-| المتطلب | الإصدار الأدنى |
-|---------|----------------|
-| Node.js | >= 18.0.0 |
-| MySQL   | >= 8.0 |
-| npm     | >= 9.0 |
-| RAM     | >= 512 MB |
-
----
-
-## 🚀 التثبيت
+## Install
 
 ```bash
-# 1. استنساخ المشروع
-git clone https://github.com/yourusername/chat-enhance.git
-cd chat-enhance
-
-# 2. تثبيت الحزم
+git clone https://github.com/MaestroNero/chat_enhance.git
+cd chat_enhance
 npm install
-
-# 3. إنشاء قاعدة البيانات
-mysql -u root -p -e "CREATE DATABASE nexusflow CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-
-# 4. تطبيق Schema الكامل
-mysql -u root -p nexusflow < database_schema_export.sql
-
-# أو عبر Drizzle
-npm run db:push
-
-# 5. تطبيق Migrations الإضافية
-mysql -u root -p nexusflow < migrations/add_bot_settings_fields.sql
-mysql -u root -p nexusflow < migrations/add_telegram_advanced_features.sql
-
-# 6. إعداد متغيرات البيئة
 cp .env.example .env
-nano .env   # أو أي محرر آخر
+```
 
-# 7. تشغيل النظام
+Create an empty database, point `DATABASE_URL` at it, and set `SESSION_SECRET` (at least 16 characters) and `WEBHOOK_SECRET` (at least 8 characters).
+
+Apply the current schema, then load the fictional demo rows if you want the screens above:
+
+```bash
+npm run db:push
+mysql -u USER -p nexusflow < data/demo/nexusflow_demo.sql
+```
+
+`data/demo/nexusflow_demo.sql` is safe to publish. It has sample plans, rules, templates, and made-up conversations. It does **not** include user accounts, password hashes, sessions, or API tokens.
+
+Create your own admin locally. Do not commit the password:
+
+```bash
+ALLOW_DEFAULT_ADMIN_SEED=true DEFAULT_ADMIN_PASSWORD='choose-a-strong-password' npx tsx scripts/bootstrap-admin.ts
 npm run dev
 ```
 
-> الواجهة متاحة على: `http://localhost:5000`
+Open `http://localhost:5000`.
 
----
+To regenerate the fictional rows on an empty workspace: `npx tsx script/seed-public-demo.ts`.
 
-## 🔧 الإعداد
+The older file `database_schema_export.sql` is a legacy schema export. Prefer `npm run db:push` for the tables this server actually uses.
 
-### 1. ربط WhatsApp
-1. اذهب إلى صفحة **WhatsApp** في النظام.
-2. امسح QR Code بهاتفك.
-3. انتظر حتى يصبح الاتصال نشطاً.
+## Configuration
 
-### 2. إعداد Telegram Bot
-1. احصل على Token من [@BotFather](https://t.me/BotFather) في Telegram.
-2. احصل على Chat ID الخاص بك عبر [@userinfobot](https://t.me/userinfobot).
-3. اذهب إلى **إعدادات Telegram** في النظام.
-4. أدخل Token و Admin Chat ID واحفظ.
-5. افتح البوت في Telegram وأرسل `/start`.
-6. فعّل **توجيه الرسائل** وأضف الكلمات المفتاحية المطلوبة.
-
-### 3. إعداد الذكاء الاصطناعي
-1. احصل على OpenAI API Key من [platform.openai.com](https://platform.openai.com).
-2. اذهب إلى **الإعدادات → إعدادات AI**.
-3. أدخل المفتاح واختر الموديل.
-
-### 4. إعداد قواعد الكلمات المفتاحية
-1. اذهب إلى صفحة **القواعد**.
-2. أنشئ قاعدة جديدة، حدد نوع المطابقة والرد.
-
----
-
-## 📁 بنية المشروع
-
-```
-├── client/              # واجهة المستخدم (React + Vite + TailwindCSS)
-│   └── src/
-│       ├── pages/       # صفحات النظام
-│       ├── components/  # مكونات مشتركة
-│       ├── hooks/       # React Hooks
-│       └── lib/         # أدوات مساعدة
-│
-├── server/              # الخادم (Express + TypeScript)
-│   ├── index.ts         # نقطة الدخول
-│   ├── routes.ts        # جميع API Routes
-│   ├── storage.ts       # طبقة البيانات
-│   ├── keyword-engine.ts # محرك الكلمات المفتاحية
-│   ├── telegram-bot.ts  # بوت Telegram الأساسي
-│   ├── queue.ts         # قائمة انتظار الرسائل
-│   ├── websocket.ts     # WebSocket للتحديث الفوري
-│   └── integrations/
-│       ├── telegram-bot-enhanced.ts  # بوت Telegram المتطور (مُستخدم)
-│       ├── whatsapp.ts               # خدمة WhatsApp
-│       ├── telegram-routes.ts        # Telegram API Routes
-│       └── whatsapp-routes.ts        # WhatsApp API Routes
-│
-├── shared/
-│   ├── schema.ts        # Drizzle ORM Schema (22 جدول)
-│   └── routes.ts        # API Routes المشتركة
-│
-├── migrations/          # ملفات SQL للتحديثات
-├── data/                # بيانات الجلسات والملفات
-├── .env                 # متغيرات البيئة
-└── database_schema_export.sql  # Schema الكامل للاستيراد
-```
-
----
-
-## 🗄️ قاعدة البيانات
-
-النظام يستخدم **MySQL** مع **Drizzle ORM** ويتضمن **22 جدول**:
-
-| # | اسم الجدول | الوصف |
-|---|-----------|-------|
-| 1 | `users` | المستخدمون وصلاحياتهم |
-| 2 | `audit_log` | سجل جميع الأحداث |
-| 3 | `messages` | الرسائل الواردة والصادرة |
-| 4 | `contacts` | جهات الاتصال |
-| 5 | `groups_table` | مجموعات WhatsApp |
-| 6 | `keyword_rules` | قواعد الكلمات المفتاحية |
-| 7 | `templates` | قوالب الردود |
-| 8 | `blocked_words` | الكلمات المحظورة |
-| 9 | `violations` | سجل المخالفات |
-| 10 | `ai_config` | إعدادات الذكاء الاصطناعي |
-| 11 | `anti_spam_config` | إعدادات مكافحة الإسبام |
-| 12 | `whatsapp_sessions` | جلسات WhatsApp |
-| 13 | `telegram_config` | إعدادات بوت Telegram |
-| 14 | `telegram_forward_log` | سجل تحويلات Telegram |
-| 15 | `scheduled_messages` | الرسائل المجدولة |
-| 16 | `auto_reply_schedule` | جدولة الردود التلقائية |
-| 17 | `bot_settings` | إعدادات البوت العامة |
-| 18 | `workflows` | تدفقات المحادثة |
-| 19 | `workflow_steps` | خطوات التدفق |
-| 20 | `workflow_sessions` | جلسات التدفق |
-| 21 | `products` | المنتجات |
-| 22 | `orders` | الطلبات |
-
-📘 للتفاصيل الكاملة: **[DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)**
-
----
-
-## 🤖 بوت Telegram
-
-### الأوامر المتاحة
-
-| الأمر | الوصف |
-|-------|-------|
-| `/start` | القائمة الرئيسية مع أزرار التنقل |
-| `/dashboard` | لوحة تحكم تفاعلية |
-| `/status` | حالة النظام (WhatsApp / AI / Queue) |
-| `/stats` | إحصائيات الرسائل والجهات |
-| `/contacts` | عرض وإدارة جهات الاتصال |
-| `/reply <رقم> <رسالة>` | الرد على عميل عبر WhatsApp |
-| `/broadcast <رسالة>` | بث رسالة لجميع جهات الاتصال |
-| `/block <رقم>` | حظر جهة اتصال |
-| `/unblock <رقم>` | إلغاء حظر جهة اتصال |
-| `/quick` | قائمة أزرار سريعة |
-| `/help` | قائمة جميع الأوامر |
-
-### توجيه الرسائل بالكلمات المفتاحية
-تُرسَل رسائل WhatsApp تلقائياً إلى Telegram إذا:
-1. كان **توجيه الرسائل** مفعّلاً في الإعدادات.
-2. احتوت الرسالة على إحدى **الكلمات المفتاحية** المسجّلة (مفصولة بفاصلة).
-3. أو كان خيار **توجيه كل الرسائل** مفعّلاً.
-
----
-
-## 🌍 متغيرات البيئة
-
-أنشئ ملف `.env` من `.env.example` وأضف:
+Copy names from [`.env.example`](.env.example). Typical values:
 
 ```env
-# قاعدة البيانات
 DATABASE_URL=mysql://user:password@localhost:3306/nexusflow
-
-# WhatsApp
-WHATSAPP_SESSION_DIR=./data/whatsapp-sessions
-
-# Telegram (اختياري - يمكن الإعداد من الواجهة)
+SESSION_SECRET=change_me_to_a_long_random_string
+WEBHOOK_SECRET=change_me_too
+PORT=5000
+OPENAI_API_KEY=
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_ADMIN_CHAT_ID=
-
-# OpenAI (اختياري)
-OPENAI_API_KEY=
-
-# البورت
-PORT=5000
-NODE_ENV=development
 ```
 
----
+Channel tokens and bot settings can also be saved from the UI. They stay in your database and should not be committed.
 
-## 🔌 API السريع
+| Topic | Doc |
+|---|---|
+| Database shape | [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) |
+| Import and export | [DATABASE_IMPORT_EXPORT.md](DATABASE_IMPORT_EXPORT.md) |
+| Database manager | [DB_MANAGER_GUIDE.md](DB_MANAGER_GUIDE.md) |
+| Telegram bot | [TELEGRAM_BOT_ENHANCED_GUIDE.md](TELEGRAM_BOT_ENHANCED_GUIDE.md) |
+| SaaS layer | [docs/SAAS.md](docs/SAAS.md) |
 
-جميع نقاط الـ API تتطلب مصادقة (Session Cookie):
+## Project layout
 
 ```
-POST /api/auth/login         - تسجيل الدخول
-GET  /api/messages           - الرسائل
-GET  /api/contacts           - جهات الاتصال
-GET  /api/telegram/status    - حالة بوت Telegram
-POST /api/telegram/test      - اختبار اتصال Telegram
-POST /api/whatsapp/send      - إرسال رسالة WhatsApp
-GET  /api/stats              - الإحصائيات
+client/          React + Vite UI
+server/          Express API, inbox, channels, WhatsApp, Telegram
+shared/          Drizzle schema and shared route types
+migrations/      Extra SQL
+data/demo/       Fictional demo database (no credentials)
+docs/screenshots Screenshots used in this README
 ```
 
----
+## License and attribution
 
-## 📚 مصادر إضافية
+MIT License. Copyright (c) 2026 Maestro Nero.
 
-| الملف | المحتوى |
-|-------|---------|
-| [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) | بنية قاعدة البيانات الكاملة |
-| [TELEGRAM_BOT_ENHANCED_GUIDE.md](./TELEGRAM_BOT_ENHANCED_GUIDE.md) | دليل بوت Telegram المتطور |
-| [TELEGRAM_BOT_UPDATES.md](./TELEGRAM_BOT_UPDATES.md) | تحديثات البوت |
-| [DATABASE_IMPORT_EXPORT.md](./DATABASE_IMPORT_EXPORT.md) | استيراد/تصدير قاعدة البيانات |
-| [DB_MANAGER_GUIDE.md](./DB_MANAGER_GUIDE.md) | إدارة قاعدة البيانات |
+You may use, copy, modify, merge, publish, and distribute this software. Any substantial copy must keep the [LICENSE](LICENSE) copyright notice and credit the original author, **Maestro Nero** ([github.com/MaestroNero](https://github.com/MaestroNero)).
 
 ---
 
-## 📄 الترخيص
+# العربية
 
-MIT License
+**WMNBot** صندوق وارد موحّد وأتمتة لواتساب وتليجرام وماسنجر وإنستقرام، مع قواعد كلمات، وتدفقات، وطبقة SaaS اختيارية متعددة العملاء.
 
----
+المطوّر الأصلي: **[Maestro Nero](https://github.com/MaestroNero)**. الاستخدام والتعديل وإعادة النشر مسموحة برخصة [MIT](LICENSE)، مع الإبقاء على إشعار حقوق النشر واسم المطوّر الأصلي في أي نسخة جوهرية.
 
-<div align="center">
-  <b>Made with ❤️ by Maestro Nero</b><br>
-  <sub>WMNBot v2.1 — WhatsApp + Telegram + AI</sub>
-</div>
+الصور في الأعلى من تشغيل محلي على قاعدة البيانات التجريبية الوهمية. لا عملاء حقيقيين ولا أرقام ولا كلمات مرور.
+
+## ماذا يفعل النظام
+
+كل القنوات تمر على نفس المسار: جهة الاتصال، الحظر، الكلمات المحظورة، التحويل لموظف، التدفقات، قواعد الرد، الذكاء الاصطناعي إن وُجد، ثم الرد عبر القناة نفسها.
+
+| القناة | الربط | مفتاح جهة الاتصال |
+|---|---|---|
+| واتساب | رمز QR أو Cloud API الرسمي | رقم الهاتف، أو `wa:<رقم>` لـ Cloud API |
+| تليجرام | العميل يراسل البوت في محادثة خاصة | `tg:<chat id>` |
+| ماسنجر | رمز الصفحة وسر التطبيق من صفحة القنوات | `fb:<PSID>` |
+| إنستقرام | حساب احترافي مرتبط بنفس الصفحة | `ig:<IGSID>` |
+
+طبقة SaaS تضيف تسجيل العملاء والخطط والاشتراكات، ولوحة العميل على `/dashboard`، ولوحة مدير المنصة على `/admin`. التفاصيل في [`docs/SAAS.md`](docs/SAAS.md).
+
+## الميزات
+
+- صندوق وارد موحّد ورد من نفس القناة
+- قواعد كلمات، قوالب، ومنشئ تدفقات
+- رسائل مجدولة وإذاعة
+- مكافحة إزعاج، كلمات محظورة، وسجل مراجعة
+- ردود اختيارية عبر واجهة متوافقة مع OpenAI
+- نشر على صفحة فيسبوك وإنستقرام وقناة تليجرام
+- منتجات وطلبات ضمن ملف العميل
+
+## المتطلبات
+
+Node.js 18 أو أحدث، وMySQL 8 أو MariaDB 10.6 أو أحدث، وnpm 9 أو أحدث.
+
+## التثبيت
+
+```bash
+git clone https://github.com/MaestroNero/chat_enhance.git
+cd chat_enhance
+npm install
+cp .env.example .env
+```
+
+أنشئ قاعدة فارغة، واضبط `DATABASE_URL`، وضع `SESSION_SECRET` (16 حرفاً على الأقل) و`WEBHOOK_SECRET` (8 أحرف على الأقل).
+
+```bash
+npm run db:push
+mysql -u USER -p nexusflow < data/demo/nexusflow_demo.sql
+```
+
+ملف `data/demo/nexusflow_demo.sql` آمن للنشر. فيه خطط وقواعد وقوالب ومحادثات مخترعة. لا حسابات، ولا تجزئات كلمات مرور، ولا جلسات، ولا رموز API.
+
+أنشئ المدير على جهازك، ولا ترفع كلمة المرور إلى المستودع:
+
+```bash
+ALLOW_DEFAULT_ADMIN_SEED=true DEFAULT_ADMIN_PASSWORD='اختر-كلمة-قوية' npx tsx scripts/bootstrap-admin.ts
+npm run dev
+```
+
+الواجهة على `http://localhost:5000`.
+
+لإعادة توليد الصفوف الوهمية على مساحة فارغة: `npx tsx script/seed-public-demo.ts`.
+
+ملف `database_schema_export.sql` تصدير قديم للبنية. للجداول التي يستخدمها الخادم الحالي اعتمد `npm run db:push`.
+
+## الإعداد
+
+انسخ الأسماء من [`.env.example`](.env.example). رموز القنوات وإعدادات البوت يمكن حفظها من الواجهة، وتبقى في قاعدة بياناتك ولا تُرفع مع الكود.
+
+| الموضوع | الملف |
+|---|---|
+| شكل قاعدة البيانات | [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) |
+| الاستيراد والتصدير | [DATABASE_IMPORT_EXPORT.md](DATABASE_IMPORT_EXPORT.md) |
+| مدير قاعدة البيانات | [DB_MANAGER_GUIDE.md](DB_MANAGER_GUIDE.md) |
+| بوت تليجرام | [TELEGRAM_BOT_ENHANCED_GUIDE.md](TELEGRAM_BOT_ENHANCED_GUIDE.md) |
+| طبقة SaaS | [docs/SAAS.md](docs/SAAS.md) |
+
+## الترخيص والنسبة
+
+رخصة MIT. حقوق النشر (c) 2026 Maestro Nero.
+
+يحق لك الاستخدام والنسخ والتعديل والدمج والنشر والتوزيع. أي نسخة جوهرية يجب أن تبقي إشعار الحقوق في [LICENSE](LICENSE) وتنسب العمل إلى المطوّر الأصلي **Maestro Nero** ([github.com/MaestroNero](https://github.com/MaestroNero)).

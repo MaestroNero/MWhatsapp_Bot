@@ -55,7 +55,7 @@ export default function RegisterPage() {
         <p className="text-sm text-slate-400 mb-6">مساحة خاصة بك + خطة مجانية للبدء</p>
         <form onSubmit={submit} className="space-y-3 bg-white/[0.03] border border-white/10 rounded-2xl p-5">
           {field("displayName", "الاسم الظاهر", "text", "محمد...")}
-          {field("username", "اسم المستخدم", "text", "mohammed")}
+          {field("username", "اسم المستخدم", "text", "yourname")}
           {field("email", "البريد الإلكتروني", "email", "you@example.com")}
           {field("password", "كلمة المرور (8+)", "password")}
           {field("tenantName", "اسم المساحة (اختياري)", "text", "متجري")}

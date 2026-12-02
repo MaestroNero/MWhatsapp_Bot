@@ -595,10 +595,8 @@ CREATE TABLE IF NOT EXISTS `orders` (
 -- INSERT DEFAULT DATA - البيانات الافتراضية
 -- ============================================================
 
--- Default Admin User (password: admin123)
-INSERT INTO `users` (`username`, `email`, `password`, `role`, `isActive`) 
-VALUES ('admin', 'admin@nexusflow.com', '6c74a1d6a6d8d373c2dd77c5d47a4f3e:f45d7b7e3c4e6f9a8b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4', 'admin', TRUE)
-ON DUPLICATE KEY UPDATE `updatedAt` = CURRENT_TIMESTAMP;
+-- No default account is shipped. Create the first admin locally:
+--   ALLOW_DEFAULT_ADMIN_SEED=true DEFAULT_ADMIN_PASSWORD='your-own-password' npx tsx scripts/bootstrap-admin.ts
 
 -- Default AI Config
 INSERT INTO `ai_config` (`isActive`, `provider`, `model`, `systemPrompt`, `fallbackMessage`) 
