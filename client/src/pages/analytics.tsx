@@ -44,8 +44,8 @@ import { motion, AnimatePresence } from "framer-motion";
 type Period = "today" | "7d" | "30d";
 
 const periodLabels: Record<Period, string> = {
-  today: "اليوم",
-  "7d": "7 أيام",
+  today: "Today",
+  "7d": "7 days",
   "30d": "30 يوم",
 };
 
@@ -518,10 +518,10 @@ export default function AnalyticsPage() {
         <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
           <div>
             <h1 className="text-xl sm:text-2xl font-bold flex items-center gap-2">
-              <BarChart3 className="w-5 h-5 sm:w-6 sm:h-6 text-primary" /> التحليلات
+              <BarChart3 className="w-5 h-5 sm:w-6 sm:h-6 text-primary" /> Analytics
             </h1>
             <p className="text-muted-foreground text-xs sm:text-sm mt-1">
-              إحصائيات حقيقية من قاعدة البيانات — {periodLabels[period]}
+              Live stats from the database — {periodLabels[period]}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -547,7 +547,7 @@ export default function AnalyticsPage() {
               className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 bg-muted/30 hover:bg-muted/50 rounded-xl text-[11px] sm:text-sm transition-colors border border-white/[0.08]"
             >
               <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              <span className="hidden sm:inline">تصدير CSV</span>
+              <span className="hidden sm:inline">Export CSV</span>
             </button>
           </div>
         </header>
@@ -562,7 +562,7 @@ export default function AnalyticsPage() {
         ) : (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <StatCard
-              label="إجمالي الرسائل"
+              label="Total messages"
               value={ov.total}
               previousValue={prev.total}
               icon={MessageSquare}
@@ -572,27 +572,27 @@ export default function AnalyticsPage() {
               delay={0}
             />
             <StatCard
-              label="الرسائل الواردة"
+              label="Inbound messages"
               value={ov.inbound}
               previousValue={prev.inbound}
               icon={ArrowDownLeft}
               color="text-green-400"
               bgColor="bg-green-500/15"
-              sub={ov.total > 0 ? `${((ov.inbound / ov.total) * 100).toFixed(0)}% من الإجمالي` : undefined}
+              sub={ov.total > 0 ? `${((ov.inbound / ov.total) * 100).toFixed(0)}% of total` : undefined}
               delay={0.05}
             />
             <StatCard
-              label="الرسائل الصادرة"
+              label="Outbound messages"
               value={ov.outbound}
               previousValue={prev.outbound}
               icon={ArrowUpRight}
               color="text-orange-400"
               bgColor="bg-orange-500/15"
-              sub={ov.total > 0 ? `${((ov.outbound / ov.total) * 100).toFixed(0)}% من الإجمالي` : undefined}
+              sub={ov.total > 0 ? `${((ov.outbound / ov.total) * 100).toFixed(0)}% of total` : undefined}
               delay={0.1}
             />
             <StatCard
-              label="رد الذكاء الاصطناعي"
+              label="AI replies"
               value={ov.aiResponded}
               previousValue={prev.aiResponded}
               icon={Bot}
@@ -618,8 +618,8 @@ export default function AnalyticsPage() {
               <div className="flex items-center justify-between mb-3 sm:mb-4">
                 <h3 className="text-sm sm:text-base font-semibold flex items-center gap-2">
                   <Activity className="w-4 h-4 text-primary" />
-                  <span className="hidden sm:inline">{period === "today" ? "نشاط الرسائل (ساعة بساعة)" : "نشاط الرسائل اليومي"}</span>
-                  <span className="sm:hidden">{period === "today" ? "النشاط الساعي" : "النشاط اليومي"}</span>
+                  <span className="hidden sm:inline">{period === "today" ? "Hourly message activity" : "Daily message activity"}</span>
+                  <span className="sm:hidden">{period === "today" ? "Hourly activity" : "Daily activity"}</span>
                 </h3>
                 <span className="text-[9px] sm:text-xs text-muted-foreground bg-muted/30 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg tabular-nums">
                   {timeline.reduce((s, t) => s + t.value, 0).toLocaleString("ar-SA")} رسالة
@@ -642,15 +642,15 @@ export default function AnalyticsPage() {
               className="lg:col-span-2 bg-card/50 backdrop-blur border border-white/[0.08] rounded-2xl p-4 sm:p-6"
             >
               <h3 className="text-sm sm:text-base font-semibold mb-3 sm:mb-4 flex items-center gap-2">
-                <Send className="w-4 h-4 text-primary" /> واردة / صادرة
+                <Send className="w-4 h-4 text-primary" /> Inbound / Outbound
               </h3>
               <DonutChart
                 label="رسالة"
                 size={130}
                 mobileSize={100}
                 data={[
-                  { label: "واردة", value: ov.inbound, color: "bg-emerald-500" },
-                  { label: "صادرة", value: ov.outbound, color: "bg-orange-500" },
+                  { label: "Inbound", value: ov.inbound, color: "bg-emerald-500" },
+                  { label: "Outbound", value: ov.outbound, color: "bg-orange-500" },
                 ]}
               />
             </motion.div>
@@ -889,7 +889,7 @@ export default function AnalyticsPage() {
               </div>
               <div className="space-y-1.5 sm:space-y-3 flex-1 min-w-0">
                 <div className="bg-muted/20 rounded-lg sm:rounded-xl p-2 sm:p-3">
-                  <div className="text-[9px] sm:text-xs text-muted-foreground">رسائل واردة</div>
+                  <div className="text-[9px] sm:text-xs text-muted-foreground">رسائل Inbound</div>
                   <div className="text-sm sm:text-lg font-bold">{ov.inbound.toLocaleString("ar-SA")}</div>
                 </div>
                 <div className="bg-violet-500/10 rounded-lg sm:rounded-xl p-2 sm:p-3">

@@ -12,11 +12,11 @@ import { clockTime, dayLabel, relativeTime } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
 const FILTERS: Array<{ id: ChannelId | "all"; label: string }> = [
-  { id: "all", label: "الكل" },
+  { id: "all", label: "All" },
   ...(["whatsapp", "whatsapp_cloud", "telegram", "messenger", "instagram"] as const).map(id => ({ id, label: CHANNELS[id].label })),
 ];
 
-const STATUS_LABEL: Record<string, string> = { new: "جديدة", in_progress: "قيد المتابعة", closed: "مغلقة" };
+const STATUS_LABEL: Record<string, string> = { new: "New", in_progress: "قيد المتابعة", closed: "مغلقة" };
 
 const METHOD_LABEL: Record<string, string> = {
   keyword: "قاعدة رد", template: "قالب", ai: "ذكاء اصطناعي", ai_fallback: "رد احتياطي", welcome: "ترحيب",
@@ -45,9 +45,9 @@ export default function InboxPage() {
       <aside className={cn("flex w-full min-w-0 flex-col border-l bg-card md:w-[340px] md:shrink-0", selected && "hidden md:flex")} aria-label="المحادثات">
         <div className="space-y-3 border-b p-3">
           <label className="relative block">
-            <span className="sr-only">ابحث في المحادثات</span>
+            <span className="sr-only">Search conversations</span>
             <Search size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <input value={query} onChange={e => setQuery(e.target.value)} placeholder="ابحث باسم أو رقم أو نص"
+            <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search by name, number, or text"
               className="h-9 w-full rounded-lg border bg-background pr-9 pl-3 text-sm outline-none placeholder:text-muted-foreground focus:border-ring" />
           </label>
           <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="تصفية حسب القناة">
@@ -156,8 +156,8 @@ function Thread({ conversation, onBack }: { conversation: InboxConversation; onB
           {Object.entries(STATUS_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
         <Button variant={state?.botPaused ? "default" : "outline"} onClick={() => patch({ botPaused: !state?.botPaused })}
-          title={state?.botPaused ? "الرد الآلي متوقف — اضغط لإعادته" : "أوقف الرد الآلي وتولَّ المحادثة"}>
-          {state?.botPaused ? <><UserRound />مع موظف</> : <><Bot />الرد الآلي</>}
+          title={state?.botPaused ? "Auto-reply متوقف — اضغط لإعادته" : "أوقف Auto-reply وتولَّ المحادثة"}>
+          {state?.botPaused ? <><UserRound />مع موظف</> : <><Bot />Auto-reply</>}
         </Button>
       </div>}
     </header>
@@ -181,7 +181,7 @@ function Thread({ conversation, onBack }: { conversation: InboxConversation; onB
       {canReply ? <form className="mx-auto flex max-w-3xl items-end gap-2" onSubmit={e => { e.preventDefault(); send(); }}>
         <label className="flex-1">
           <span className="sr-only">اكتب ردك</span>
-          <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={1} placeholder={`اكتب ردك عبر ${info.label}`}
+          <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={1} placeholder={`Write your reply via ${info.label}`}
             onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
             className="max-h-40 min-h-10 w-full resize-none rounded-xl border bg-background px-3 py-2.5 text-sm outline-none focus:border-ring" />
         </label>
@@ -193,7 +193,7 @@ function Thread({ conversation, onBack }: { conversation: InboxConversation; onB
           {!canManage ? "حسابك للعرض فقط." : conversation.isGroup ? "الرد على المجموعات متاح من صفحة محادثات واتساب." : `الرد عبر ${info.label} غير متاح من هنا.`}
         </p>}
       {state?.botPaused === false && canReply && <p className="mx-auto mt-1.5 flex max-w-3xl items-center gap-1 text-[11px] text-muted-foreground">
-        <BotOff size={12} />الرد الآلي يعمل في هذه المحادثة؛ أوقفه من الأعلى إذا كنت ستتولاها.
+        <BotOff size={12} />Auto-reply يعمل في هذه المحادثة؛ أوقفه من الأعلى إذا كنت ستتولاها.
       </p>}
     </footer>
   </>;
@@ -258,8 +258,8 @@ function NoSelection() {
       {(["whatsapp", "telegram", "messenger", "instagram"] as const).map(id => <ChannelMark key={id} platform={id} size={40} className="ring-4 ring-background" />)}
     </div>
     <div>
-      <p className="font-display text-lg font-medium">كل محادثاتك في مكان واحد</p>
-      <p className="mt-1 max-w-sm text-sm text-muted-foreground">اختر محادثة من القائمة لقراءتها والرد من نفس القناة التي وصلت منها.</p>
+      <p className="font-display text-lg font-medium">All your conversations in one place</p>
+      <p className="mt-1 max-w-sm text-sm text-muted-foreground">Pick a conversation to read it and reply on the same channel it came from.</p>
     </div>
   </div>;
 }
@@ -314,7 +314,7 @@ function ProfilePanel({ conversation }: { conversation: InboxConversation }) {
             {p.contact && <div className="flex justify-between"><dt>عميل منذ</dt><dd className="num">{new Date(p.contact.since).toLocaleDateString("ar")}</dd></div>}
           </dl>
           {p.contact?.notes && <p className="mt-3 whitespace-pre-wrap rounded-lg bg-muted p-3 text-foreground">{p.contact.notes}</p>}
-          <Link href="/contacts" className="mt-4 inline-block text-sm underline underline-offset-4">فتح في جهات الاتصال</Link>
+          <Link href="/contacts" className="mt-4 inline-block text-sm underline underline-offset-4">Open in Contacts</Link>
         </section>
       </>}
   </aside>;

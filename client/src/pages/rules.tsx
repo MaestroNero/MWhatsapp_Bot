@@ -18,19 +18,19 @@ import { motion, AnimatePresence } from "framer-motion";
 // ═══════════════════════════════════════════
 
 const matchTypes = [
-  { value: "contains", label: "يحتوي على" },
+  { value: "contains", label: "Contains" },
   { value: "exact", label: "مطابقة تامة" },
-  { value: "starts_with", label: "يبدأ بـ" },
-  { value: "ends_with", label: "ينتهي بـ" },
+  { value: "starts_with", label: "Starts with" },
+  { value: "ends_with", label: "Ends with" },
   { value: "regex", label: "تعبير منتظم (Regex)" },
-  { value: "contains_number", label: "يحتوي رقم" },
-  { value: "contains_link", label: "يحتوي رابط" },
-  { value: "contains_phone", label: "يحتوي هاتف" },
-  { value: "contains_email", label: "يحتوي بريد إلكتروني" },
+  { value: "contains_number", label: "Contains number" },
+  { value: "contains_link", label: "Contains link" },
+  { value: "contains_phone", label: "Contains phone" },
+  { value: "contains_email", label: "Contains email" },
 ];
 
 const actions = [
-  { value: "reply_text", label: "رد نصي", icon: "💬", color: "emerald" },
+  { value: "reply_text", label: "Text reply", icon: "💬", color: "emerald" },
   { value: "reply_template", label: "رد بقالب", icon: "📄", color: "blue" },
   { value: "forward_ai", label: "تحويل للذكاء الاصطناعي", icon: "🤖", color: "violet" },
   { value: "ignore", label: "تجاهل", icon: "🔇", color: "gray" },
@@ -98,11 +98,10 @@ function getPriorityColor(p: number) {
 }
 
 function getPriorityLabel(p: number) {
-  if (p >= 100) return "حرجة";
-  if (p >= 50) return "عالية";
-  if (p >= 20) return "متوسطة";
-  if (p >= 5) return "منخفضة";
-  return "عادية";
+  if (p >= 20) return "Critical";
+  if (p >= 10) return "High";
+  if (p >= 5) return "Medium";
+  return "Low";
 }
 
 // ═══════════════════════════════════════════
@@ -536,7 +535,7 @@ export default function RulesPage() {
     setConfirmDialog({
       open: true,
       title: "حذف القواعد المحددة",
-      message: `هل تريد حذف ${selectedRules.size} قاعدة؟ لا يمكن التراجع عن هذا الإجراء.`,
+      message: `هل تريد حذف ${selectedRules.size} rules؟ لا يمكن التراجع عن هذا الإجراء.`,
       variant: "danger",
       confirmText: "حذف الكل",
       onConfirm: async () => {
@@ -564,7 +563,7 @@ export default function RulesPage() {
     setConfirmDialog({
       open: true,
       title: "حذف القاعدة",
-      message: `هل تريد حذف قاعدة "${rule.name}"؟ لا يمكن التراجع عن هذا الإجراء.`,
+      message: `هل تريد حذف rules "${rule.name}"؟ لا يمكن التراجع عن هذا الإجراء.`,
       variant: "danger",
       confirmText: "حذف",
       onConfirm: () => {
@@ -616,23 +615,23 @@ export default function RulesPage() {
           <div>
             <h1 className="text-2xl font-bold flex items-center gap-2">
               <Layers className="w-7 h-7 text-primary" />
-              قواعد الرد التلقائي
+              Auto-reply rules
             </h1>
             <p className="text-muted-foreground text-sm mt-1">
-              إدارة الكلمات المفتاحية وقواعد الرد — {rules.length} قاعدة
+              Keyword matching and reply rules — {rules.length} rules
               {hasActiveFilters && <span className="text-primary mr-1"> (عرض {filteredRules.length})</span>}
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <button onClick={handleExport} className="bg-white/5 border border-white/10 text-sm px-3 py-2 rounded-xl flex items-center gap-2 hover:bg-white/10 transition-all hover:border-white/20">
-              <Download className="w-4 h-4" /> تصدير
+              <Download className="w-4 h-4" /> Export
             </button>
             <button onClick={() => importRef.current?.click()} className="bg-white/5 border border-white/10 text-sm px-3 py-2 rounded-xl flex items-center gap-2 hover:bg-white/10 transition-all hover:border-white/20" disabled={!canAdmin}>
-              <Upload className="w-4 h-4" /> استيراد
+              <Upload className="w-4 h-4" /> Import
             </button>
             <input ref={importRef} type="file" accept=".json" className="hidden" onChange={handleImport} />
             <button onClick={openNew} className="bg-primary text-primary-foreground px-4 py-2 rounded-xl flex items-center gap-2 hover:bg-primary/90 shadow-lg shadow-primary/20 transition-all hover:shadow-primary/30" disabled={!canAdmin}>
-              <Plus className="w-4 h-4" /> إضافة قاعدة
+              <Plus className="w-4 h-4" /> Add rule
             </button>
           </div>
         </header>
@@ -641,26 +640,26 @@ export default function RulesPage() {
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <StatCard
             icon={Layers}
-            label="إجمالي القواعد"
+            label="Total rules"
             value={rules.length}
             color="bg-primary/10 text-primary"
           />
           <StatCard
             icon={Activity}
-            label="قواعد نشطة"
+            label="Active rules"
             value={stats.active}
             color="bg-emerald-500/10 text-emerald-400"
             sub={stats.inactive > 0 ? `${stats.inactive} معطلة` : undefined}
           />
           <StatCard
             icon={Target}
-            label="إجمالي المطابقات"
+            label="Total matches"
             value={stats.totalHits.toLocaleString("ar-SA")}
             color="bg-blue-500/10 text-blue-400"
           />
           <StatCard
             icon={TrendingUp}
-            label="الأكثر تفعيلاً"
+            label="Most triggered"
             value={stats.topRule?.hitCount || 0}
             color="bg-amber-500/10 text-amber-400"
             sub={stats.topRule?.name}
@@ -671,8 +670,8 @@ export default function RulesPage() {
         <details className="bg-card/40 border border-white/10 rounded-xl group">
           <summary className="p-4 cursor-pointer flex items-center gap-2 font-semibold list-none select-none">
             <Timer className="w-4 h-4 text-orange-400" />
-            مهلة الرد العامة
-            <span className="text-xs text-muted-foreground font-normal mr-2">({(currentGlobalDelay / 1000).toFixed(1)} ثانية)</span>
+            Global reply delay
+            <span className="text-xs text-muted-foreground font-normal mr-2">({(currentGlobalDelay / 1000).toFixed(1)} sec)</span>
             <ChevronDown className="w-4 h-4 mr-auto text-muted-foreground group-open:rotate-180 transition-transform" />
           </summary>
           <div className="px-4 pb-4 border-t border-white/5 pt-3">
@@ -687,7 +686,7 @@ export default function RulesPage() {
                 onChange={e => setGlobalDelay(Number(e.target.value))}
                 className="w-32 bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-center focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all" disabled={!canAdmin}
               />
-              <span className="text-sm text-muted-foreground">ميلي ثانية ({((globalDelay !== null ? globalDelay : currentGlobalDelay) / 1000).toFixed(1)} ثانية)</span>
+              <span className="text-sm text-muted-foreground">ميلي sec ({((globalDelay !== null ? globalDelay : currentGlobalDelay) / 1000).toFixed(1)} sec)</span>
               {globalDelay !== null && globalDelay !== currentGlobalDelay && (
                 <button
                   onClick={handleGlobalDelaySave}
@@ -716,7 +715,7 @@ export default function RulesPage() {
         <details className="bg-card/40 border border-white/10 rounded-xl group">
           <summary className="p-4 cursor-pointer flex items-center gap-2 font-semibold list-none select-none">
             <TestTube className="w-4 h-4 text-cyan-400" />
-            اختبار القواعد
+            Test rules
             <ChevronDown className="w-4 h-4 mr-auto text-muted-foreground group-open:rotate-180 transition-transform" />
           </summary>
           <div className="px-4 pb-4 border-t border-white/5 pt-3">
@@ -763,7 +762,7 @@ export default function RulesPage() {
                     ) : testResult.blockedWords?.blocked ? (
                       <p className="text-red-400">✗ كلمة محظورة: {testResult.blockedWords.word}</p>
                     ) : (
-                      <p className="text-yellow-400">لم تتطابق قاعدة؛ قد يُستخدم الذكاء الاصطناعي حسب الإعدادات</p>
+                      <p className="text-yellow-400">لم تتطابق rules؛ قد يُستخدم الذكاء الاصطناعي حسب الإعدادات</p>
                     )}
                   </div>
                 </motion.div>
@@ -775,13 +774,13 @@ export default function RulesPage() {
         {/* ─── Variables Reference ─── */}
         <div className="bg-card/20 border border-white/5 rounded-xl p-3">
           <p className="text-xs text-muted-foreground">
-            <strong>متغيرات الرد:</strong>{" "}
-            <code className="bg-black/30 px-1 rounded">{"{{name}}"}</code> اسم المرسل |{" "}
-            <code className="bg-black/30 px-1 rounded">{"{{phone}}"}</code> الرقم |{" "}
-            <code className="bg-black/30 px-1 rounded">{"{{time}}"}</code> الوقت |{" "}
-            <code className="bg-black/30 px-1 rounded">{"{{date}}"}</code> التاريخ |{" "}
-            <code className="bg-black/30 px-1 rounded">{"{{group}}"}</code> المجموعة |{" "}
-            <code className="bg-black/30 px-1 rounded">{"{{platform}}"}</code> المنصة
+            <strong>Reply variables:</strong>{" "}
+            <code className="bg-black/30 px-1 rounded">{"{{name}}"}</code> sender name |{" "}
+            <code className="bg-black/30 px-1 rounded">{"{{phone}}"}</code> phone |{" "}
+            <code className="bg-black/30 px-1 rounded">{"{{time}}"}</code> time |{" "}
+            <code className="bg-black/30 px-1 rounded">{"{{date}}"}</code> date |{" "}
+            <code className="bg-black/30 px-1 rounded">{"{{group}}"}</code> group |{" "}
+            <code className="bg-black/30 px-1 rounded">{"{{platform}}"}</code> platform
             &nbsp;•&nbsp; للردود العشوائية: افصل بـ <code className="bg-black/30 px-1 rounded">|||</code>
           </p>
         </div>
@@ -795,7 +794,7 @@ export default function RulesPage() {
               <input
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                placeholder="بحث في القواعد..."
+                placeholder="Search rules..."
                 className="w-full bg-card/40 border border-white/10 rounded-xl pr-10 pl-4 py-2.5 text-sm focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all"
               />
               {searchQuery && (
@@ -815,7 +814,7 @@ export default function RulesPage() {
               }`}
             >
               <Filter className="w-4 h-4" />
-              فلترة
+              Filter
               {hasActiveFilters && (
                 <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
               )}
@@ -824,10 +823,10 @@ export default function RulesPage() {
             {/* Sort */}
             <div className="flex items-center gap-1 bg-card/40 border border-white/10 rounded-xl px-2 py-1">
               {[
-                { field: "priority" as SortField, label: "الأولوية" },
-                { field: "hitCount" as SortField, label: "المطابقات" },
-                { field: "name" as SortField, label: "الاسم" },
-                { field: "createdAt" as SortField, label: "التاريخ" },
+                { field: "priority" as SortField, label: "Priority" },
+                { field: "hitCount" as SortField, label: "Matches" },
+                { field: "name" as SortField, label: "Name" },
+                { field: "createdAt" as SortField, label: "Date" },
               ].map(s => (
                 <button
                   key={s.field}
@@ -888,7 +887,7 @@ export default function RulesPage() {
                       className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm"
                     >
                       <option value="">الكل</option>
-                      <option value="active">نشطة فقط</option>
+                      <option value="active">Active only</option>
                       <option value="inactive">معطلة فقط</option>
                     </select>
                   </div>
@@ -904,7 +903,7 @@ export default function RulesPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="text-xs text-muted-foreground mb-1 block">المنصة</label>
+                    <label className="text-xs text-muted-foreground mb-1 block">platform</label>
                     <select
                       value={filterPlatform}
                       onChange={e => setFilterPlatform(e.target.value)}
@@ -936,7 +935,7 @@ export default function RulesPage() {
               >
                 <div className="bg-primary/5 border border-primary/20 rounded-xl p-3 flex items-center gap-3 flex-wrap">
                   <span className="text-sm font-medium">
-                    تم تحديد <span className="text-primary">{selectedRules.size}</span> قاعدة
+                    تم تحديد <span className="text-primary">{selectedRules.size}</span> rules
                   </span>
                   <div className="flex items-center gap-2 mr-auto">
                     <button onClick={handleBulkActivate} className="text-xs bg-emerald-500/20 text-emerald-400 px-3 py-1.5 rounded-lg hover:bg-emerald-500/30 transition-colors flex items-center gap-1" disabled={!canAdmin}>
@@ -946,7 +945,7 @@ export default function RulesPage() {
                       <PowerOff className="w-3 h-3" /> تعطيل
                     </button>
                     <button onClick={handleBulkExport} className="text-xs bg-blue-500/20 text-blue-400 px-3 py-1.5 rounded-lg hover:bg-blue-500/30 transition-colors flex items-center gap-1" disabled={!canAdmin}>
-                      <Download className="w-3 h-3" /> تصدير المحدد
+                      <Download className="w-3 h-3" /> Export المحدد
                     </button>
                     <button onClick={handleBulkDelete} className="text-xs bg-red-500/20 text-red-400 px-3 py-1.5 rounded-lg hover:bg-red-500/30 transition-colors flex items-center gap-1" disabled={!canAdmin}>
                       <Trash2 className="w-3 h-3" /> حذف
@@ -978,23 +977,23 @@ export default function RulesPage() {
             {hasActiveFilters ? (
               <>
                 <h3 className="text-lg font-semibold mb-2">لا توجد نتائج</h3>
-                <p className="text-muted-foreground text-sm mb-4">لا توجد قواعد تطابق معايير البحث والفلترة الحالية</p>
+                <p className="text-muted-foreground text-sm mb-4">No rules match the current filters</p>
                 <button onClick={clearFilters} className="bg-primary/10 text-primary px-4 py-2 rounded-xl text-sm hover:bg-primary/20 transition-colors">
                   مسح الفلاتر
                 </button>
               </>
             ) : (
               <>
-                <h3 className="text-lg font-semibold mb-2">لا توجد قواعد بعد</h3>
+                <h3 className="text-lg font-semibold mb-2">No rules yet</h3>
                 <p className="text-muted-foreground text-sm mb-6 max-w-md mx-auto">
                   أنشئ قاعدتك الأولى للرد التلقائي على الرسائل الواردة. يمكنك تحديد الكلمات المفتاحية والإجراء المطلوب.
                 </p>
                 <div className="flex items-center justify-center gap-3">
                   <button onClick={openNew} className="bg-primary text-primary-foreground px-6 py-2.5 rounded-xl flex items-center gap-2 hover:bg-primary/90 shadow-lg shadow-primary/20 transition-all" disabled={!canAdmin}>
-                    <Plus className="w-4 h-4" /> إنشاء قاعدة جديدة
+                    <Plus className="w-4 h-4" /> إنشاء rules جديدة
                   </button>
                   <button onClick={() => importRef.current?.click()} className="bg-white/5 border border-white/10 px-4 py-2.5 rounded-xl flex items-center gap-2 hover:bg-white/10 text-sm transition-all" disabled={!canAdmin}>
-                    <Upload className="w-4 h-4" /> استيراد قواعد
+                    <Upload className="w-4 h-4" /> Import قواعد
                   </button>
                 </div>
               </>
@@ -1109,7 +1108,7 @@ export default function RulesPage() {
                               <div><span className="text-muted-foreground">حساسية الأحرف:</span> {rule.caseSensitive ? "نعم" : "لا"}</div>
                               <div><span className="text-muted-foreground">المجموعات:</span> {rule.applyToGroups ? "✓" : "✗"}</div>
                               <div><span className="text-muted-foreground">الخاص:</span> {rule.applyToPrivate ? "✓" : "✗"}</div>
-                              {rule.cooldownSeconds > 0 && <div><span className="text-muted-foreground">تهدئة:</span> {rule.cooldownSeconds} ثانية</div>}
+                              {rule.cooldownSeconds > 0 && <div><span className="text-muted-foreground">تهدئة:</span> {rule.cooldownSeconds} sec</div>}
                               {rule.scheduleStart && <div><span className="text-muted-foreground">الجدول:</span> {rule.scheduleStart} - {rule.scheduleEnd}</div>}
                               {rule.scheduleDays && <div><span className="text-muted-foreground">الأيام:</span> {rule.scheduleDays.split(",").map((d: string) => dayLabels[parseInt(d)]).join(", ")}</div>}
                               {rule.replyDelay > 0 && <div><span className="text-muted-foreground">تأخير الرد:</span> {rule.replyDelay}ms</div>}
@@ -1350,7 +1349,7 @@ export default function RulesPage() {
                       </p>
                     </div>
                     <div>
-                      <label className="text-sm font-medium">المنصة</label>
+                      <label className="text-sm font-medium">platform</label>
                       <select value={form.platform || ""} onChange={e => setForm({...form, platform: e.target.value || null})} className="w-full mt-1 bg-black/30 border border-white/10 rounded-lg px-3 py-2">
                         {platforms.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
                       </select>
@@ -1431,7 +1430,7 @@ export default function RulesPage() {
                         </div>
 
                         <div>
-                          <label className="text-sm font-medium flex items-center gap-2"><Timer className="w-4 h-4 text-yellow-400" /> تأخير الرد (ميلي ثانية)</label>
+                          <label className="text-sm font-medium flex items-center gap-2"><Timer className="w-4 h-4 text-yellow-400" /> تأخير الرد (ميلي sec)</label>
                           <p className="text-xs text-muted-foreground mb-1">تأخير خاص بهذه القاعدة — يتجاوز المهلة العامة (0 = استخدام المهلة العامة)</p>
                           <input type="number" min={0} max={30000} step={500} value={form.replyDelay} onChange={e => setForm({...form, replyDelay: Number(e.target.value)})} className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary/30 transition-all" />
                         </div>
@@ -1498,7 +1497,7 @@ export default function RulesPage() {
                                     value={contactSearch}
                                     onChange={e => { setContactSearch(e.target.value); setShowContactPicker(true); }}
                                     onFocus={() => setShowContactPicker(true)}
-                                    placeholder="ابحث بالاسم أو الرقم..."
+                                    placeholder="ابحث بالاسم أو phone..."
                                     className="flex-1 bg-transparent outline-none text-sm placeholder:text-muted-foreground/50"
                                   />
                                 </div>
@@ -1538,7 +1537,7 @@ export default function RulesPage() {
                                         className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-white/5 transition-colors text-left border-t border-white/5"
                                       >
                                         <Plus className="w-4 h-4 text-green-400" />
-                                        <span className="text-sm text-green-400">إضافة الرقم: {contactSearch}</span>
+                                        <span className="text-sm text-green-400">إضافة phone: {contactSearch}</span>
                                       </button>
                                     )}
                                   </div>

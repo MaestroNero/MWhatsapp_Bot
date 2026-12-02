@@ -2,24 +2,26 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { AdminShell } from "@/components/saas-shell";
 import { saasApi } from "@/lib/saas-api";
+import { useLocale } from "@/lib/i18n";
 import { Loader2 } from "lucide-react";
 
 export function AdminOverviewPage() {
+  const { t } = useLocale();
   const { data, isLoading } = useQuery({ queryKey: ["admin-overview"], queryFn: saasApi.adminOverview, refetchInterval: 20000 });
   const cards = [
-    ["المستخدمون", data?.totalUsers],
-    ["مساحات", data?.totalTenants],
-    ["جدد (7 أيام)", data?.newUsers7d],
-    ["اشتراكات نشطة", data?.activeSubscriptions],
-    ["منتهية", data?.expiredSubscriptions],
-    ["مدفوعات معلّقة", data?.pendingPayments],
-    ["إيرادات", data?.revenue],
-    ["جلسات واتساب", data?.activeWhatsAppSessions],
+    [t("admin.users"), data?.totalUsers],
+    [t("admin.spaces"), data?.totalTenants],
+    [t("admin.new7d"), data?.newUsers7d],
+    [t("admin.activeSubs"), data?.activeSubscriptions],
+    [t("admin.expired"), data?.expiredSubscriptions],
+    [t("admin.pendingPayments"), data?.pendingPayments],
+    [t("admin.revenue"), data?.revenue],
+    [t("admin.waSessions"), data?.activeWhatsAppSessions],
   ];
 
   return (
     <AdminShell>
-      <h1 className="text-2xl font-bold mb-6">لوحة المنصة</h1>
+      <h1 className="text-2xl font-bold mb-6">{t("admin.overview")}</h1>
       {isLoading ? <Loader2 className="animate-spin" /> : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {cards.map(([label, val]) => (
@@ -30,7 +32,7 @@ export function AdminOverviewPage() {
           ))}
         </div>
       )}
-      <p className="text-sm text-slate-500 mt-6">حالة النظام: {data?.systemStatus || "—"}</p>
+      <p className="text-sm text-slate-500 mt-6">{t("admin.systemStatus")}: {data?.systemStatus || "—"}</p>
     </AdminShell>
   );
 }
