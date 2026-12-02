@@ -26,7 +26,7 @@ const categories = [
 
 const builtinVars = [
   { name: "name", label: "اسم المرسل", example: "محمد" },
-  { name: "phone", label: "رقم الهاتف", example: "967779302033" },
+  { name: "phone", label: "رقم الهاتف", example: "967700000001" },
   { name: "date", label: "التاريخ", example: new Date().toLocaleDateString("ar-SA") },
   { name: "time", label: "الوقت", example: new Date().toLocaleTimeString("ar-SA") },
   { name: "group", label: "اسم المجموعة", example: "مجموعة الدعم" },

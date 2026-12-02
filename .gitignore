@@ -13,11 +13,13 @@ vite.config.ts.*
 # Runtime data (PII / sessions / browser profiles)
 data/sessions.json
 data/media/
+data/logs/
 data/mysql/
 data/mysql-run/
 data/mysql-tmp/
 data/whatsapp-sessions/
 data/*.sock
 *.log
+codex_work_siison.txt*
 
 .wwebjs_cache/

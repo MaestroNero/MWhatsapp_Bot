@@ -270,7 +270,7 @@ Are you sure? (yes/no): yes
 - يستورد من ملف `database_schema_export.sql`
 - ينشئ جميع الجداول والعلاقات
 - يضيف البيانات الافتراضية:
-  - مستخدم Admin (username: admin, password: admin123)
+  - لا يُشحن حساب افتراضي (أنشئ المدير عبر `scripts/bootstrap-admin.ts`)
   - 5 قوالب رسائل
   - 5 قواعد keywords
   - إعدادات افتراضية
