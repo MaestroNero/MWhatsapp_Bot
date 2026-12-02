@@ -16,11 +16,11 @@ export interface ChannelInfo {
 }
 
 export const CHANNELS: Record<ChannelId, ChannelInfo> = {
-  whatsapp: { id: "whatsapp", label: "واتساب", color: "#25D366", contactPrefix: "", canReply: true },
-  whatsapp_cloud: { id: "whatsapp_cloud", label: "واتساب الرسمي", color: "#128C7E", contactPrefix: "wa:", canReply: true },
-  telegram: { id: "telegram", label: "تليجرام", color: "#2AABEE", contactPrefix: "tg:", canReply: true },
-  messenger: { id: "messenger", label: "ماسنجر", color: "#0A7CFF", contactPrefix: "fb:", canReply: true },
-  instagram: { id: "instagram", label: "إنستقرام", color: "#E1306C", contactPrefix: "ig:", canReply: true },
+  whatsapp: { id: "whatsapp", label: "WhatsApp", color: "#25D366", contactPrefix: "", canReply: true },
+  whatsapp_cloud: { id: "whatsapp_cloud", label: "WhatsApp Cloud", color: "#128C7E", contactPrefix: "wa:", canReply: true },
+  telegram: { id: "telegram", label: "Telegram", color: "#2AABEE", contactPrefix: "tg:", canReply: true },
+  messenger: { id: "messenger", label: "Messenger", color: "#0A7CFF", contactPrefix: "fb:", canReply: true },
+  instagram: { id: "instagram", label: "Instagram", color: "#E1306C", contactPrefix: "ig:", canReply: true },
   webhook: { id: "webhook", label: "Webhook", color: "#8B8FA3", contactPrefix: "", canReply: false },
 };
 

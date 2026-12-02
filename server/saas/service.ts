@@ -162,7 +162,7 @@ export class SaasService {
 
     const defaults: Record<string, string> = {
       site_name: "NexusFlow",
-      site_tagline: "منصة أتمتة واتساب متعددة العملاء",
+      site_tagline: "Multi-tenant WhatsApp automation platform",
       registration_enabled: "true",
       maintenance_mode: "false",
       contact_email: "support@example.com",

@@ -4,7 +4,7 @@ import { usePermissions } from "@/hooks/use-permissions";
 import { useConfirm } from "@/components/confirm-dialog";
 /**
  * Contacts Page — Enhanced Professional Design v2
- * إدارة جهات الاتصال مع إحصائيات، فلاتر، عرض متنوع، استيراد/تصدير، وإجراءات جماعية
+ * إدارة Contacts مع إحصائيات، فلاتر، عرض متنوع، Import/Export، وإجراءات جماعية
  */
 
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
@@ -25,10 +25,10 @@ import { useToast } from "@/hooks/use-toast";
 
 // ─── Categories ───
 const categories = [
-  { value: "normal", label: "عادي", color: "bg-gray-500", textColor: "text-gray-400", bgLight: "bg-gray-500/10", icon: User },
+  { value: "normal", label: "Normal", color: "bg-gray-500", textColor: "text-gray-400", bgLight: "bg-gray-500/10", icon: User },
   { value: "vip", label: "VIP", color: "bg-yellow-500", textColor: "text-yellow-400", bgLight: "bg-yellow-500/10", icon: Crown },
-  { value: "blocked", label: "محظور", color: "bg-red-500", textColor: "text-red-400", bgLight: "bg-red-500/10", icon: Ban },
-  { value: "whitelist", label: "القائمة البيضاء", color: "bg-green-500", textColor: "text-green-400", bgLight: "bg-green-500/10", icon: Shield },
+  { value: "blocked", label: "Blocked", color: "bg-red-500", textColor: "text-red-400", bgLight: "bg-red-500/10", icon: Ban },
+  { value: "whitelist", label: "Whitelist", color: "bg-green-500", textColor: "text-green-400", bgLight: "bg-green-500/10", icon: Shield },
 ];
 
 const platformIcons: Record<string, { icon: any; label: string; color: string }> = {
@@ -196,7 +196,7 @@ function ContactDetailPanel({ contact, onClose, onEdit, onBlock, onUnblock, onSe
         </div>
 
         {/* Info */}
-        <div className="px-6 -mt-10 relative" dir="rtl">
+        <div className="px-6 -mt-10 relative" dir="ltr">
           <div className="bg-card border border-white/10 rounded-xl p-4 space-y-3">
             <div className="flex items-start justify-between">
               <div>
@@ -219,7 +219,7 @@ function ContactDetailPanel({ contact, onClose, onEdit, onBlock, onUnblock, onSe
               <div className="bg-black/20 rounded-lg p-2.5 text-center">
                 <MessageSquare className="w-4 h-4 text-blue-400 mx-auto mb-1" />
                 <p className="text-lg font-bold">{contact.totalMessages || 0}</p>
-                <p className="text-[10px] text-muted-foreground">الرسائل</p>
+                <p className="text-[10px] text-muted-foreground">Messages</p>
               </div>
               <div className="bg-black/20 rounded-lg p-2.5 text-center group/warn relative">
                 <AlertTriangle className="w-4 h-4 text-yellow-400 mx-auto mb-1" />
@@ -259,7 +259,7 @@ function ContactDetailPanel({ contact, onClose, onEdit, onBlock, onUnblock, onSe
             {contact.isBlocked && (
               <div className="bg-red-500/10 border border-red-500/20 rounded-lg p-3">
                 <div className="flex items-center gap-2 text-red-400 text-sm font-medium">
-                  <Ban className="w-4 h-4" /> محظور
+                  <Ban className="w-4 h-4" /> Blocked
                 </div>
                 {contact.blockReason && (
                   <p className="text-xs text-muted-foreground mt-1">السبب: {contact.blockReason}</p>
@@ -300,7 +300,7 @@ function ContactDetailPanel({ contact, onClose, onEdit, onBlock, onUnblock, onSe
               )}
               {contact.createdAt && (
                 <p className="flex items-center gap-1.5">
-                  <UserPlus className="w-3 h-3" /> تاريخ الإضافة: {format(new Date(contact.createdAt), "d/M/yyyy")}
+                  <UserPlus className="w-3 h-3" /> تاريخ الAdd: {format(new Date(contact.createdAt), "d/M/yyyy")}
                 </p>
               )}
             </div>
@@ -308,7 +308,7 @@ function ContactDetailPanel({ contact, onClose, onEdit, onBlock, onUnblock, onSe
         </div>
 
         {/* Actions */}
-        <div className="p-4 flex items-center gap-2 flex-wrap" dir="rtl">
+        <div className="p-4 flex items-center gap-2 flex-wrap" dir="ltr">
           <button
             onClick={() => { onClose(); onEdit(contact); }}
             className="flex-1 px-4 py-2.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-xl text-sm font-medium flex items-center justify-center gap-2 transition-colors" disabled={!canManage}
@@ -475,7 +475,7 @@ export default function ContactsPage() {
           platform: form.platform,
           tags: form.tags || null,
         });
-        toast({ title: "تمت الإضافة", description: "تم إضافة جهة الاتصال بنجاح" });
+        toast({ title: "تمت الAdd", description: "تم Add جهة الاتصال بنجاح" });
       }
       setShowModal(false);
     } catch (err: any) {
@@ -584,7 +584,7 @@ export default function ContactsPage() {
       tags: c.tags || "",
     }));
     if (rows.length === 0) return;
-    const headers = ["الهاتف", "الاسم", "التصنيف", "المنصة", "الرسائل", "محظور", "التحذيرات", "ملاحظات", "الوسوم"];
+    const headers = ["الهاتف", "الاسم", "التصنيف", "المنصة", "الرسائل", "Blocked", "التحذيرات", "ملاحظات", "الوسوم"];
     const keys = ["phone", "name", "category", "platform", "messages", "blocked", "warnings", "notes", "tags"] as const;
     const csv = [
       headers.join(","),
@@ -598,7 +598,7 @@ export default function ContactsPage() {
     a.download = "contacts_" + format(new Date(), "yyyy-MM-dd") + ".csv";
     a.click();
     URL.revokeObjectURL(url);
-    toast({ title: "تم التصدير", description: "تم تصدير " + rows.length + " جهة اتصال" });
+    toast({ title: "تم الExport", description: "تم Export " + rows.length + " جهة اتصال" });
   }
 
   // ─── CSV Import ───
@@ -627,7 +627,7 @@ export default function ContactsPage() {
           } catch { /* skip duplicates */ }
         }
       }
-      toast({ title: "تم الاستيراد", description: "تم استيراد " + imported + " جهة اتصال" });
+      toast({ title: "تم الImport", description: "تم Import " + imported + " جهة اتصال" });
     };
     reader.readAsText(file);
     e.target.value = "";
@@ -641,17 +641,17 @@ export default function ContactsPage() {
 
   return (
     <Layout>
-      <div className="space-y-5 w-full" dir="rtl">
+      <div className="space-y-5 w-full" dir="ltr">
 
         {/* ─── Header ─── */}
         <header className="flex items-center justify-between flex-wrap gap-3">
           <div>
             <h1 className="text-xl sm:text-2xl font-bold flex items-center gap-2">
               <Users className="w-6 h-6 text-primary" />
-              جهات الاتصال
+              Contacts
             </h1>
             <p className="text-sm text-muted-foreground mt-0.5">
-              {stats.total} جهة اتصال &middot; {stats.totalMessages.toLocaleString()} رسالة
+              {stats.total} contacts &middot; {stats.totalMessages.toLocaleString()} messages
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -660,19 +660,19 @@ export default function ContactsPage() {
               onClick={() => fileInputRef.current?.click()}
               className="px-3 py-2 rounded-xl bg-card/60 border border-white/10 hover:border-white/20 text-sm flex items-center gap-1.5 transition-colors" disabled={!canManage}
             >
-              <Upload className="w-4 h-4" /> {!isMobile && "استيراد"}
+              <Upload className="w-4 h-4" /> {!isMobile && "Import"}
             </button>
             <button
               onClick={exportCSV}
               className="px-3 py-2 rounded-xl bg-card/60 border border-white/10 hover:border-white/20 text-sm flex items-center gap-1.5 transition-colors"
             >
-              <Download className="w-4 h-4" /> {!isMobile && "تصدير"}
+              <Download className="w-4 h-4" /> {!isMobile && "Export"}
             </button>
             <button
               onClick={openNew}
               className="px-3 py-2 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-sm flex items-center gap-1.5 transition-colors" disabled={!canManage}
             >
-              <Plus className="w-4 h-4" /> إضافة
+              <Plus className="w-4 h-4" /> Add
             </button>
           </div>
         </header>
@@ -684,9 +684,9 @@ export default function ContactsPage() {
           </div>
         ) : (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <StatCard icon={Users} label="الإجمالي" value={stats.total} color="text-blue-400" bgColor="bg-blue-500/10" />
-            <StatCard icon={UserCheck} label="النشطين" value={stats.active} color="text-green-400" bgColor="bg-green-500/10" />
-            <StatCard icon={UserX} label="المحظورين" value={stats.blocked} color="text-red-400" bgColor="bg-red-500/10" />
+            <StatCard icon={Users} label="Total" value={stats.total} color="text-blue-400" bgColor="bg-blue-500/10" />
+            <StatCard icon={UserCheck} label="Active" value={stats.active} color="text-green-400" bgColor="bg-green-500/10" />
+            <StatCard icon={UserX} label="Blocked" value={stats.blocked} color="text-red-400" bgColor="bg-red-500/10" />
             <StatCard icon={Crown} label="VIP" value={stats.vip} color="text-yellow-400" bgColor="bg-yellow-500/10" />
           </div>
         )}
@@ -699,7 +699,7 @@ export default function ContactsPage() {
               <input
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                placeholder="بحث بالاسم أو الرقم..."
+                placeholder="Search by name or number..."
                 className="w-full bg-black/20 border border-white/10 rounded-xl pr-10 pl-9 py-2.5 text-sm focus:border-primary/50 focus:outline-none transition-colors"
               />
               {search && (
@@ -713,9 +713,9 @@ export default function ContactsPage() {
               onChange={e => setSortBy(e.target.value as any)}
               className="bg-black/20 border border-white/10 rounded-xl px-3 py-2.5 text-sm"
             >
-              <option value="newest">الأحدث</option>
+              <option value="newest">Newest</option>
               <option value="name">الاسم</option>
-              <option value="messages">الرسائل</option>
+              <option value="messages">Messages</option>
             </select>
             <div className="flex rounded-xl border border-white/10 overflow-hidden">
               <button
@@ -742,7 +742,7 @@ export default function ContactsPage() {
                   : "bg-white/5 text-muted-foreground border border-transparent hover:bg-white/10"
               }`}
             >
-              الكل ({stats.total})
+              All ({stats.total})
             </button>
             {categories.map(cat => {
               const count = cat.value === "blocked"
@@ -842,7 +842,7 @@ export default function ContactsPage() {
             <p className="text-muted-foreground font-medium">لا توجد جهات اتصال</p>
             <p className="text-sm text-muted-foreground/60 mt-1">أضف جهة اتصال جديدة أو استورد من ملف CSV</p>
             <button onClick={openNew} className="mt-4 px-4 py-2 bg-primary text-primary-foreground rounded-xl text-sm hover:bg-primary/90 inline-flex items-center gap-2" disabled={!canManage}>
-              <Plus className="w-4 h-4" /> إضافة جهة اتصال
+              <Plus className="w-4 h-4" /> Add جهة اتصال
             </button>
           </motion.div>
         ) : viewMode === "grid" ? (
@@ -915,7 +915,7 @@ export default function ContactsPage() {
                           <span className="text-[10px] bg-blue-500/15 text-blue-400 px-2 py-0.5 rounded-full">مجموعة</span>
                         )}
                         {c.isBlocked && (
-                          <span className="text-[10px] bg-red-500/15 text-red-400 px-2 py-0.5 rounded-full">محظور</span>
+                          <span className="text-[10px] bg-red-500/15 text-red-400 px-2 py-0.5 rounded-full">Blocked</span>
                         )}
                         {c.warnings > 0 && (
                           <span className="text-[10px] bg-yellow-500/15 text-yellow-400 px-2 py-0.5 rounded-full flex items-center gap-0.5">
@@ -992,11 +992,11 @@ export default function ContactsPage() {
               >
                 {isAllSelected && <Check className="w-3 h-3 text-primary-foreground" />}
               </button>
-              <span className="flex-1">تحديد الكل</span>
-              <span className="hidden sm:block w-24 text-center">التصنيف</span>
-              <span className="hidden sm:block w-20 text-center">الرسائل</span>
-              <span className="hidden md:block w-28 text-center">آخر رسالة</span>
-              <span className="w-32 text-center">إجراءات</span>
+              <span className="flex-1">Select all</span>
+              <span className="hidden sm:block w-24 text-center">Category</span>
+              <span className="hidden sm:block w-20 text-center">Messages</span>
+              <span className="hidden md:block w-28 text-center">Last message</span>
+              <span className="w-32 text-center">Actions</span>
             </div>
 
             {paginatedContacts.map((c: any, idx: number) => {
@@ -1044,7 +1044,7 @@ export default function ContactsPage() {
                     <div className="font-medium text-sm flex items-center gap-2 flex-wrap">
                       <span className="truncate">{c.name || "بدون اسم"}</span>
                       {isGroup && <span className="text-[10px] bg-blue-500/15 text-blue-400 px-1.5 py-0.5 rounded-full shrink-0">مجموعة</span>}
-                      {c.isBlocked && <span className="text-[10px] bg-red-500/15 text-red-400 px-1.5 py-0.5 rounded-full shrink-0">محظور</span>}
+                      {c.isBlocked && <span className="text-[10px] bg-red-500/15 text-red-400 px-1.5 py-0.5 rounded-full shrink-0">Blocked</span>}
                       {c.warnings > 0 && (
                         <span className="text-[10px] bg-yellow-500/15 text-yellow-400 px-1.5 py-0.5 rounded-full shrink-0 flex items-center gap-0.5">
                           <AlertTriangle className="w-2.5 h-2.5" /> {c.warnings}
@@ -1188,7 +1188,7 @@ export default function ContactsPage() {
                 </div>
 
                 {/* Modal Form */}
-                <form onSubmit={handleSubmit} className="p-4 space-y-4" dir="rtl">
+                <form onSubmit={handleSubmit} className="p-4 space-y-4" dir="ltr">
                   <div>
                     <label className="text-sm font-medium flex items-center gap-1.5 mb-1.5">
                       <Phone className="w-3.5 h-3.5 text-muted-foreground" /> رقم الهاتف
@@ -1289,7 +1289,7 @@ export default function ContactsPage() {
                         <div className="w-4 h-4 border-2 border-primary-foreground/30 border-t-primary-foreground rounded-full animate-spin" />
                       ) : (
                         <>
-                          <Check className="w-4 h-4" /> {editing ? "حفظ التعديلات" : "إضافة"}
+                          <Check className="w-4 h-4" /> {editing ? "حفظ التعديلات" : "Add"}
                         </>
                       )}
                     </button>
@@ -1317,7 +1317,7 @@ export default function ContactsPage() {
                 onClick={e => e.stopPropagation()}
                 className="bg-card border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl"
               >
-                <div className="p-4 border-b border-white/10 flex items-center gap-3" dir="rtl">
+                <div className="p-4 border-b border-white/10 flex items-center gap-3" dir="ltr">
                   <div className="w-8 h-8 bg-red-500/15 rounded-lg flex items-center justify-center">
                     <Ban className="w-4 h-4 text-red-400" />
                   </div>
@@ -1329,7 +1329,7 @@ export default function ContactsPage() {
                     <X className="w-5 h-5" />
                   </button>
                 </div>
-                <form onSubmit={handleBlock} className="p-4 space-y-4" dir="rtl">
+                <form onSubmit={handleBlock} className="p-4 space-y-4" dir="ltr">
                   <div>
                     <label className="text-sm font-medium mb-1.5 block">سبب الحظر</label>
                     <input

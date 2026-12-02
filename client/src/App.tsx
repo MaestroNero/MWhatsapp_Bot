@@ -10,6 +10,7 @@ import { AuthProvider, useAuth } from "@/lib/auth";
 import { WhatsAppProvider } from "@/hooks/use-whatsapp";
 import { useRealtimeSync } from "@/hooks/use-websocket";
 import { ThemeProvider } from "@/lib/theme-provider";
+import { LocaleProvider, useLocale } from "@/lib/i18n";
 import NotFound from "@/pages/not-found";
 
 import Dashboard from "./pages/dashboard";
@@ -183,21 +184,28 @@ function RealtimeProvider({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function AppSuspense({ children }: { children: React.ReactNode }) {
+  const { t } = useLocale();
+  return <Suspense fallback={<div className="min-h-screen flex items-center justify-center text-muted-foreground" role="status">{t("loading")}</div>}>{children}</Suspense>;
+}
+
 function App() {
   return (
     <ThemeProvider defaultTheme="light">
-      <QueryClientProvider client={queryClient}>
-        <AuthProvider>
-          <WhatsAppProvider>
-            <RealtimeProvider>
-              <TooltipProvider><ConfirmProvider>
-                <Toaster />
-                <Suspense fallback={<div className="min-h-screen flex items-center justify-center text-muted-foreground" role="status">جارٍ فتح الصفحة…</div>}><Router /></Suspense>
-              </ConfirmProvider></TooltipProvider>
-            </RealtimeProvider>
-          </WhatsAppProvider>
-        </AuthProvider>
-      </QueryClientProvider>
+      <LocaleProvider defaultLocale="en">
+        <QueryClientProvider client={queryClient}>
+          <AuthProvider>
+            <WhatsAppProvider>
+              <RealtimeProvider>
+                <TooltipProvider><ConfirmProvider>
+                  <Toaster />
+                  <AppSuspense><Router /></AppSuspense>
+                </ConfirmProvider></TooltipProvider>
+              </RealtimeProvider>
+            </WhatsAppProvider>
+          </AuthProvider>
+        </QueryClientProvider>
+      </LocaleProvider>
     </ThemeProvider>
   );
 }
