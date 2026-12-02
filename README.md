@@ -2,7 +2,7 @@
 
 Unified inbox and automation for WhatsApp, Telegram, Messenger, and Instagram — with keyword rules, workflows, and an optional multi-tenant SaaS layer.
 
-[![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)](https://github.com/MaestroNero/chat_enhance)
+[![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)](https://github.com/MaestroNero/MWhatsapp_Bot)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-brightgreen.svg)](https://nodejs.org)
 [![MySQL](https://img.shields.io/badge/mysql-%3E%3D8.0-orange.svg)](https://www.mysql.com)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -63,8 +63,8 @@ The SaaS layer adds customer signup, plans, subscriptions, a customer home at `/
 ## Install
 
 ```bash
-git clone https://github.com/MaestroNero/chat_enhance.git
-cd chat_enhance
+git clone https://github.com/MaestroNero/MWhatsapp_Bot.git
+cd MWhatsapp_Bot
 npm install
 cp .env.example .env
 ```
